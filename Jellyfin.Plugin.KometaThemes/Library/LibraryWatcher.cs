@@ -41,6 +41,7 @@ public sealed class LibraryWatcher : IHostedService, IDisposable
     private readonly LibraryScope _scope;
     private readonly ItemProcessor _processor;
     private readonly ThemeInstaller _installer;
+    private readonly FailedItemsStore _problems;
     private readonly ILogger<LibraryWatcher> _logger;
     private readonly ConcurrentDictionary<Guid, (DateTime Due, DateTime First)> _pending = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _recent = new();
@@ -55,13 +56,15 @@ public sealed class LibraryWatcher : IHostedService, IDisposable
     /// <param name="scope">Library scope.</param>
     /// <param name="processor">Item processor.</param>
     /// <param name="installer">Theme installer, for cleanup.</param>
+    /// <param name="problems">Problem store.</param>
     /// <param name="logger">Logger.</param>
-    public LibraryWatcher(ILibraryManager libraryManager, LibraryScope scope, ItemProcessor processor, ThemeInstaller installer, ILogger<LibraryWatcher> logger)
+    public LibraryWatcher(ILibraryManager libraryManager, LibraryScope scope, ItemProcessor processor, ThemeInstaller installer, FailedItemsStore problems, ILogger<LibraryWatcher> logger)
     {
         _libraryManager = libraryManager;
         _scope = scope;
         _processor = processor;
         _installer = installer;
+        _problems = problems;
         _logger = logger;
     }
 
@@ -177,8 +180,22 @@ public sealed class LibraryWatcher : IHostedService, IDisposable
                         continue;
                     }
 
-                    MarkProcessed(id);
-                    await _processor.ProcessAsync(owner, Config, false, _shutdown.Token).ConfigureAwait(false);
+                    // One anime that fails must not take the others waiting with it.
+                    try
+                    {
+                        MarkProcessed(id);
+                        await _processor.ProcessAsync(owner, Config, false, _shutdown.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Could not add themes to {Name}", owner.Name);
+                        _problems.Record(owner, ProblemKind.DownloadFailed, ex.Message);
+                    }
+
                     MarkProcessed(id);
                 }
 
@@ -204,19 +221,25 @@ public sealed class LibraryWatcher : IHostedService, IDisposable
 
     private void OnItemRemoved(object? sender, ItemChangeEventArgs e)
     {
-        if (!Config.CleanupThemesOnItemRemoved || e.Item is not (Series or Movie or Season))
+        if (e.Item is not (Series or Movie or Season))
         {
             return;
         }
 
         var item = e.Item;
+        _pending.TryRemove(item.Id, out _);
+        _problems.Remove(item.Id);
+        if (!Config.CleanupThemesOnItemRemoved)
+        {
+            return;
+        }
+
         var folder = item.IsFolder ? item.Path : item.ContainingFolderPath;
         if (string.IsNullOrEmpty(folder) || !File.Exists(FolderStateStore.PathOf(folder)))
         {
             return;
         }
 
-        _pending.TryRemove(item.Id, out _);
         _ = Task.Run(async () =>
         {
             try

@@ -7,6 +7,21 @@
    appear under *Files in this folder*.
 3. Run **Check again** on that anime: it also asks Jellyfin to register the files.
 
+## "Jellyfin cannot write in …"
+
+The user Jellyfin runs as needs write permission on the anime's folder, and a Docker volume must not
+be mounted read-only (`:ro`). Nothing is downloaded until it can be saved.
+
+## animethemes.moe is not answering
+
+A note at the top of the page says so, with the reason and since when. Nothing is lost: the themes
+you have keep playing, no file is touched, and the scheduled check starts again by itself when the
+site is back. **Try again** in the note asks right away.
+
+If the note says that KometaThemes *cannot read* animethemes.moe, the site answers but has changed:
+look for an update in **Dashboard → Plugins → Catalog**. This is what happened to 2.1 and older
+versions when the site's REST API was switched off; 2.2 reads the GraphQL API that replaced it.
+
 ## An anime says "Needs attention"
 
 animethemes.moe has no entry for its IDs or title. Open it and use **Find a match**: search by the
@@ -14,7 +29,13 @@ Japanese or English title and pick the entry whose year and format match. Not ev
 animethemes.moe; for those, enable YouTube import and add the song from a link.
 
 KometaThemes retries such anime by itself after 1, 3, 7 and then every 30 days, and at once if
-the anime's titles or IDs change in Jellyfin.
+the anime's titles or IDs change in Jellyfin. **Try all again**, in the *Needs attention* filter,
+does it now for all of them.
+
+## A song is marked "yours" and is not downloaded
+
+The folder already has a file of yours with the name KometaThemes would use. It is left alone and
+counts as that song. Press the button to add the one from animethemes.moe next to it.
 
 ## A season plays the series themes
 
@@ -28,7 +49,8 @@ franchise only, which is often not enough. Refreshing the season's metadata in J
 
 ## AniList is down
 
-Nothing to do. AniList only confirms sequels; seasons are matched from animethemes.moe without it.
+Nothing to do. AniList only confirms sequels and episode counts: its last answers are kept, and the
+other seasons are matched from animethemes.moe without it.
 
 ## The wrong anime was matched
 

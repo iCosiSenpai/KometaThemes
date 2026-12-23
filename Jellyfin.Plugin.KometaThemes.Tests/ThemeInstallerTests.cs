@@ -42,7 +42,7 @@ public sealed class ThemeInstallerTests : IDisposable
         Assert.Equal(0, process.ExitCode);
     }
 
-    private (ThemeInstaller Installer, PluginConfiguration Config) Build()
+    private (ThemeInstaller Installer, PluginConfiguration Config) Build(Action<string, CancellationToken>? onRequest = null)
     {
         var media = Path.Combine(_temp.Path, "source");
         Directory.CreateDirectory(media);
@@ -54,7 +54,7 @@ public sealed class ThemeInstallerTests : IDisposable
             Generate($"-f lavfi -i color=c=blue:s=64x36:d=2 -f lavfi -i sine=frequency=880:duration=2 -shortest -c:v libvpx-vp9 -c:a libopus \"{webm}\"");
         }
 
-        var server = new StaticServer(ogg, webm);
+        var server = new StaticServer(ogg, webm, onRequest);
         var factory = new Mock<IHttpClientFactory>();
         factory.Setup(f => f.CreateClient(ThemeInstaller.HttpClientName)).Returns(() => new HttpClient(server, disposeHandler: false));
         var encoder = new Mock<IMediaEncoder>();
@@ -189,6 +189,140 @@ public sealed class ThemeInstallerTests : IDisposable
     }
 
     [Fact]
+    public async Task AStoppedCheck_RemembersWhatItDownloaded()
+    {
+        if (Ffmpeg == null)
+        {
+            return;
+        }
+
+        using var cts = new CancellationTokenSource();
+        var (installer, config) = Build((path, _) =>
+        {
+            // The owner presses Stop while the second song is on its way.
+            if (path.Contains("ED1", StringComparison.Ordinal))
+            {
+                cts.Cancel();
+            }
+        });
+        config.DegreeOfParallelism = 1;
+        var target = new ThemeFolder(_itemId, Show_, 0, true);
+        Directory.CreateDirectory(Show_);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => installer.ApplyAsync(target, [Show], null, config, false, cts.Token));
+
+        var state = FolderStateStore.Parse(File.ReadAllText(Path.Combine(Show_, FolderStateStore.FileName)));
+        Assert.Equal("OP1 - First.mp3", Assert.Single(state.Records).FileName);
+        Assert.Null(state.CheckedUtc);
+
+        var resumed = await installer.ApplyAsync(target, [Show], null, config, false, CancellationToken.None);
+        Assert.Equal(1, resumed.Downloaded);
+        Assert.Equal(["ED1 - Ending.mp3", "OP1 - First.mp3"], Directory.GetFiles(Path.Combine(Show_, "theme-music")).Select(Path.GetFileName).Order());
+    }
+
+    [Fact]
+    public async Task AKilledCheck_IsCleanedUpByTheNext()
+    {
+        if (Ffmpeg == null)
+        {
+            return;
+        }
+
+        var (installer, config) = Build();
+        var target = new ThemeFolder(_itemId, Show_, 0, true);
+        Directory.CreateDirectory(Show_);
+        await installer.ApplyAsync(target, [Show], null, config, false, CancellationToken.None);
+        File.Move(MusicFile("OP1 - First.mp3"), MusicFile("OP1 - First.mp3.kt-rename"));
+        File.WriteAllText(MusicFile("ED1 - Ending.mp3.kt-part"), "half");
+        File.WriteAllText(MusicFile("Somebody else.mp3.kt-rename"), "not ours");
+
+        var result = await installer.ApplyAsync(target, [Show], null, config, false, CancellationToken.None);
+
+        Assert.False(result.Changed);
+        Assert.True(File.Exists(MusicFile("OP1 - First.mp3")));
+        Assert.False(File.Exists(MusicFile("ED1 - Ending.mp3.kt-part")));
+        Assert.True(File.Exists(MusicFile("Somebody else.mp3.kt-rename")));
+    }
+
+    [Fact]
+    public async Task AFolderThatCannotBeWritten_CostsNoDownload()
+    {
+        if (Ffmpeg == null)
+        {
+            return;
+        }
+
+        var requests = 0;
+        var (installer, config) = Build((_, _) => requests++);
+        Directory.CreateDirectory(Show_);
+
+        // A folder in the way of the temporary file: writing fails for any user, root included.
+        Directory.CreateDirectory(Path.Combine(Show_, FolderStateStore.FileName + ".tmp"));
+
+        var result = await installer.ApplyAsync(new ThemeFolder(_itemId, Show_, 0, true), [Show], null, config, false, CancellationToken.None);
+
+        Assert.Equal(1, result.Failed);
+        Assert.Contains("cannot write", Assert.Single(result.Errors), StringComparison.Ordinal);
+        Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task ATighterSetting_ReplacesTheFilesItRefuses()
+    {
+        if (Ffmpeg == null || Ffprobe == null)
+        {
+            return;
+        }
+
+        var requested = new List<string>();
+        var (installer, config) = Build((path, _) => requested.Add(path));
+        config.AudioSettings.FetchType = FetchType.None;
+        config.VideoSettings.FetchType = FetchType.All;
+        config.VideoSettings.IgnoreThemesWithCredits = false;
+
+        // The credited BD version beats the creditless one, whose picture has lyrics burned in twice over.
+        var credited = new Video(1, "S-OP1.webm", VideoSource.BD, OverlapType.None, "https://v.animethemes.moe/S-OP1.webm", false, new Audio(1, "https://a.animethemes.moe/S-OP1.ogg")) { Resolution = 1080 };
+        var creditless = new Video(2, "S-OP1-NC.webm", VideoSource.WEB, OverlapType.None, "https://v.animethemes.moe/S-OP1-NC.webm", true, new Audio(2, "https://a.animethemes.moe/S-OP1-NC.ogg")) { Resolution = 1080, Lyrics = true };
+        var show = TestSupport.Anime(700, new AnimeTheme(9, ThemeType.OP, 1, "OP1", new Song(9, "Song", null), [new AnimeThemeEntry(9, 1, null, false, false, [credited, creditless])]));
+        var target = new ThemeFolder(_itemId, Show_, 0, true);
+        Directory.CreateDirectory(Show_);
+
+        await installer.ApplyAsync(target, [show], null, config, false, CancellationToken.None);
+        Assert.Equal(["/S-OP1.webm"], requested);
+
+        config.VideoSettings.IgnoreThemesWithCredits = true;
+        var tightened = await installer.ApplyAsync(target, [show], null, config, false, CancellationToken.None);
+        Assert.Equal(1, tightened.Downloaded);
+        Assert.Equal(["/S-OP1.webm", "/S-OP1-NC.webm"], requested);
+
+        // And back: the creditless file is still accepted, so nothing is fetched again.
+        config.VideoSettings.IgnoreThemesWithCredits = false;
+        Assert.False((await installer.ApplyAsync(target, [show], null, config, false, CancellationToken.None)).Changed);
+    }
+
+    [Fact]
+    public async Task ImportingTheSameVideoAgain_ReplacesTheFirst()
+    {
+        if (Ffmpeg == null)
+        {
+            return;
+        }
+
+        var (installer, _) = Build();
+        var target = new ThemeFolder(_itemId, Show_, 0, true);
+        Directory.CreateDirectory(Show_);
+        var source = Path.Combine(_temp.Path, "source", "a.ogg");
+        ThemeRecord Imported(string title) => new() { ThemeId = -5, Type = ThemeType.OP, Sequence = 1, Source = ThemeSource.YouTube, Title = title };
+
+        await installer.ImportAsync(target, source, MediaType.Audio, Imported("Typo"), "OP1 - Typo", 50, CancellationToken.None);
+        await installer.ImportAsync(target, source, MediaType.Audio, Imported("Right"), "OP1 - Right", 50, CancellationToken.None);
+        Assert.Equal("OP1 - Right.mp3", await installer.ImportAsync(target, source, MediaType.Audio, Imported("Right"), "OP1 - Right", 80, CancellationToken.None));
+
+        Assert.Equal(["OP1 - Right.mp3"], Directory.GetFiles(Path.Combine(Show_, "theme-music")).Select(Path.GetFileName));
+        Assert.Equal(80, Assert.Single(FolderStateStore.Parse(File.ReadAllText(Path.Combine(Show_, FolderStateStore.FileName))).Records).Volume);
+    }
+
+    [Fact]
     public async Task FailedDownload_LeavesNoTrace()
     {
         if (Ffmpeg == null)
@@ -217,8 +351,11 @@ public sealed class ThemeInstallerTests : IDisposable
         private readonly string _audio;
         private readonly string _video;
 
-        public StaticServer(string audio, string video)
+        private readonly Action<string, CancellationToken>? _onRequest;
+
+        public StaticServer(string audio, string video, Action<string, CancellationToken>? onRequest)
         {
+            _onRequest = onRequest;
             _audio = audio;
             _video = video;
         }
@@ -226,6 +363,8 @@ public sealed class ThemeInstallerTests : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
+            _onRequest?.Invoke(path, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (path.Contains("Broken", StringComparison.Ordinal))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));

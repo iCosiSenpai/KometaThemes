@@ -1,0 +1,354 @@
+{
+ "data": {
+  "findAnimeByExternalSite": [
+   {
+    "id": 1386,
+    "slug": "kaguya_sama_wa_kokurasetai_tensai_tachi_no_renai_zunousen",
+    "year": 2019,
+    "season": "WINTER",
+    "format": "TV",
+    "title": {
+     "romaji": "Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen",
+     "english": "Kaguya-sama: Love is War",
+     "native": "かぐや様は告らせたい～天才たちの恋愛頭脳戦～"
+    },
+    "synonyms": [],
+    "images": {
+     "nodes": [
+      {
+       "facet": "LARGE_COVER",
+       "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/IS2dVXrMZcjekzLwa1aR6eHafiZ3FY6SxA0BG28r.png"
+      },
+      {
+       "facet": "SMALL_COVER",
+       "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/T8uKiwChsZZ0kbBG3qzuI6v0u1sYskTuXp7hQDRy.avif"
+      }
+     ]
+    },
+    "series": {
+     "nodes": [
+      {
+       "id": 223,
+       "name": "Kaguya-sama wa Kokurasetai",
+       "slug": "kaguya_sama_wa_kokurasetai"
+      }
+     ]
+    },
+    "resources": {
+     "nodes": [
+      {
+       "site": "MAL",
+       "externalId": 37999
+      },
+      {
+       "site": "ANILIST",
+       "externalId": 101921
+      },
+      {
+       "site": "KITSU",
+       "externalId": 41373
+      },
+      {
+       "site": "ANIDB",
+       "externalId": 14111
+      },
+      {
+       "site": "ANN",
+       "externalId": 21401
+      },
+      {
+       "site": "ANIME_PLANET",
+       "externalId": 10332
+      },
+      {
+       "site": "OFFICIAL_SITE",
+       "externalId": null
+      },
+      {
+       "site": "X",
+       "externalId": null
+      },
+      {
+       "site": "CRUNCHYROLL",
+       "externalId": null
+      },
+      {
+       "site": "HULU",
+       "externalId": null
+      },
+      {
+       "site": "NETFLIX",
+       "externalId": 81061754
+      }
+     ]
+    },
+    "animethemes": [
+     {
+      "id": 9311,
+      "type": "OP",
+      "sequence": null,
+      "slug": "OP1",
+      "song": {
+       "id": 9312,
+       "title": {
+        "romaji": "Love Dramatic feat. Rikka Ihara",
+        "native": null
+       },
+       "performances": [
+        {
+         "artist": {
+          "id": 526,
+          "slug": "masayuki_suzuki",
+          "name": {
+           "main": "Masayuki Suzuki"
+          }
+         }
+        }
+       ]
+      },
+      "animethemeentries": [
+       {
+        "id": 10943,
+        "version": 1,
+        "episodes": null,
+        "nsfw": false,
+        "spoiler": false,
+        "videos": {
+         "nodes": [
+          {
+           "id": 11126,
+           "basename": "KaguyaSamaWaKokurasetai-OP1-Lyrics.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-OP1-Lyrics.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": true,
+           "size": 34974847,
+           "audio": {
+            "id": 8487,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-OP1-NCBD1080.ogg",
+            "size": 3628280
+           }
+          },
+          {
+           "id": 11127,
+           "basename": "KaguyaSamaWaKokurasetai-OP1-NCBD1080.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-OP1-NCBD1080.webm",
+           "resolution": 1080,
+           "source": "BD",
+           "overlap": "NONE",
+           "nc": true,
+           "subbed": false,
+           "lyrics": false,
+           "size": 41669550,
+           "audio": {
+            "id": 8487,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-OP1-NCBD1080.ogg",
+            "size": 3628280
+           }
+          },
+          {
+           "id": 11128,
+           "basename": "KaguyaSamaWaKokurasetai-OP1.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-OP1.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": false,
+           "size": 33572585,
+           "audio": {
+            "id": 8487,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-OP1-NCBD1080.ogg",
+            "size": 3628280
+           }
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "id": 9312,
+      "type": "ED",
+      "sequence": 1,
+      "slug": "ED1",
+      "song": {
+       "id": 9313,
+       "title": {
+        "romaji": "Sentimental Crisis",
+        "native": null
+       },
+       "performances": [
+        {
+         "artist": {
+          "id": 81,
+          "slug": "halca",
+          "name": {
+           "main": "halca"
+          }
+         }
+        }
+       ]
+      },
+      "animethemeentries": [
+       {
+        "id": 10944,
+        "version": 1,
+        "episodes": "2, 4-12",
+        "nsfw": false,
+        "spoiler": false,
+        "videos": {
+         "nodes": [
+          {
+           "id": 11120,
+           "basename": "KaguyaSamaWaKokurasetai-ED1-Lyrics.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED1-Lyrics.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": true,
+           "size": 31716483,
+           "audio": {
+            "id": 8485,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED1-NCBD1080.ogg",
+            "size": 3611672
+           }
+          },
+          {
+           "id": 11121,
+           "basename": "KaguyaSamaWaKokurasetai-ED1-NCBD1080.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED1-NCBD1080.webm",
+           "resolution": 1080,
+           "source": "BD",
+           "overlap": "NONE",
+           "nc": true,
+           "subbed": false,
+           "lyrics": false,
+           "size": 40919109,
+           "audio": {
+            "id": 8485,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED1-NCBD1080.ogg",
+            "size": 3611672
+           }
+          },
+          {
+           "id": 11122,
+           "basename": "KaguyaSamaWaKokurasetai-ED1.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED1.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": false,
+           "size": 22062046,
+           "audio": {
+            "id": 8485,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED1-NCBD1080.ogg",
+            "size": 3611672
+           }
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "id": 9313,
+      "type": "ED",
+      "sequence": 2,
+      "slug": "ED2",
+      "song": {
+       "id": 9314,
+       "title": {
+        "romaji": "Chikatto Chika Chika♡",
+        "native": null
+       },
+       "performances": [
+        {
+         "artist": {
+          "id": 114,
+          "slug": "konomi_kohara",
+          "name": {
+           "main": "Konomi Kohara"
+          }
+         }
+        }
+       ]
+      },
+      "animethemeentries": [
+       {
+        "id": 10945,
+        "version": 1,
+        "episodes": "3",
+        "nsfw": false,
+        "spoiler": false,
+        "videos": {
+         "nodes": [
+          {
+           "id": 11123,
+           "basename": "KaguyaSamaWaKokurasetai-ED2-Lyrics.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED2-Lyrics.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": true,
+           "size": 31791185,
+           "audio": {
+            "id": 8486,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED2-NCBD1080.ogg",
+            "size": 3986503
+           }
+          },
+          {
+           "id": 11124,
+           "basename": "KaguyaSamaWaKokurasetai-ED2-NCBD1080.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED2-NCBD1080.webm",
+           "resolution": 1080,
+           "source": "BD",
+           "overlap": "NONE",
+           "nc": true,
+           "subbed": false,
+           "lyrics": false,
+           "size": 46074016,
+           "audio": {
+            "id": 8486,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED2-NCBD1080.ogg",
+            "size": 3986503
+           }
+          },
+          {
+           "id": 11125,
+           "basename": "KaguyaSamaWaKokurasetai-ED2.webm",
+           "link": "https://v.animethemes.moe/KaguyaSamaWaKokurasetai-ED2.webm",
+           "resolution": 720,
+           "source": "WEB",
+           "overlap": "NONE",
+           "nc": false,
+           "subbed": false,
+           "lyrics": false,
+           "size": 40292773,
+           "audio": {
+            "id": 8486,
+            "link": "https://a.animethemes.moe/KaguyaSamaWaKokurasetai-ED2-NCBD1080.ogg",
+            "size": 3986503
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

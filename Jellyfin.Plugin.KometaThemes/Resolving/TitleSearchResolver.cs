@@ -20,6 +20,9 @@ namespace Jellyfin.Plugin.KometaThemes.Resolving;
 /// </summary>
 public sealed partial class TitleSearchResolver
 {
+    /// <summary>Start of every cache key of a title lookup.</summary>
+    internal const string CachePrefix = "title:";
+
     private const int MaxSearches = 4;
     private const int MaxDetailFetches = 3;
 
@@ -52,18 +55,14 @@ public sealed partial class TitleSearchResolver
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        var query = QueryFor(item);
-        if (query.Titles.Count == 0)
+        if (TryGetKnown(item, out var known))
         {
-            return null;
+            return known;
         }
 
+        var query = QueryFor(item);
         var required = RequiredScore(threshold);
         var cacheKey = CacheKey(query);
-        if (_cache.TryGet(cacheKey, out var cached))
-        {
-            return cached is { Length: > 0 } ? (cached[0], Describe(query, cached[0])) : null;
-        }
 
         var candidates = new Dictionary<int, Anime>();
         var searched = new HashSet<string>(StringComparer.Ordinal);
@@ -113,6 +112,34 @@ public sealed partial class TitleSearchResolver
     }
 
     /// <summary>
+    /// Reads what is already known about an item's titles, without asking animethemes.moe.
+    /// </summary>
+    /// <param name="item">Library item.</param>
+    /// <param name="match">The match and a description of it, or null when none was found.</param>
+    /// <returns>Whether the titles were looked up recently.</returns>
+    public bool TryGetKnown(BaseItem item, out (Anime Anime, string Detail)? match)
+    {
+        var query = QueryFor(item);
+        match = null;
+        if (query.Titles.Count == 0)
+        {
+            return true;
+        }
+
+        if (!_cache.TryGet(CacheKey(query), out var cached))
+        {
+            return false;
+        }
+
+        if (cached is { Length: > 0 })
+        {
+            match = (cached[0], Describe(query, cached[0]));
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Scores search results against the search text, for the manual search: what the owner typed
     /// decides, the item only tells the format and the year.
     /// </summary>
@@ -141,7 +168,7 @@ public sealed partial class TitleSearchResolver
     /// <param name="query">The item's titles.</param>
     /// <returns>The key.</returns>
     internal static string CacheKey(TitleQuery query)
-        => "title:" + string.Join('|', query.Titles.Select(t => string.Concat(TitleMatcher.Words(t))))
+        => CachePrefix + string.Join('|', query.Titles.Select(t => string.Concat(TitleMatcher.Words(t))))
             + ":" + string.Join(',', query.Years) + (query.IsMovie ? ":movie" : string.Empty);
 
     /// <summary>

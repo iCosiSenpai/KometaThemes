@@ -1,11 +1,14 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Net.Http;
 using System.Net.Mime;
+using Jellyfin.Plugin.KometaThemes.AnimeThemes;
 using Jellyfin.Plugin.KometaThemes.Caching;
 using Jellyfin.Plugin.KometaThemes.Configuration;
 using Jellyfin.Plugin.KometaThemes.Library;
 using Jellyfin.Plugin.KometaThemes.Models;
+using Jellyfin.Plugin.KometaThemes.Resolving;
 using Jellyfin.Plugin.KometaThemes.Sync;
 using Jellyfin.Plugin.KometaThemes.YouTube;
 using MediaBrowser.Common.Api;
@@ -31,6 +34,8 @@ public sealed class KometaStateController : KometaControllerBase
     private readonly IResolutionCache _cache;
     private readonly FailedItemsStore _problems;
     private readonly YouTubeImportService _youTube;
+    private readonly AnimeThemesClient _client;
+    private readonly SourceHealth _source;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="KometaStateController"/> class.
@@ -42,7 +47,18 @@ public sealed class KometaStateController : KometaControllerBase
     /// <param name="cache">Resolution cache.</param>
     /// <param name="problems">Problem store.</param>
     /// <param name="youTube">YouTube import.</param>
-    public KometaStateController(LibraryScope scope, LibraryIndex index, SyncRunner runner, ActivityLog activity, IResolutionCache cache, FailedItemsStore problems, YouTubeImportService youTube)
+    /// <param name="client">animethemes.moe client.</param>
+    /// <param name="source">How animethemes.moe is answering.</param>
+    public KometaStateController(
+        LibraryScope scope,
+        LibraryIndex index,
+        SyncRunner runner,
+        ActivityLog activity,
+        IResolutionCache cache,
+        FailedItemsStore problems,
+        YouTubeImportService youTube,
+        AnimeThemesClient client,
+        SourceHealth source)
     {
         _scope = scope;
         _index = index;
@@ -51,6 +67,8 @@ public sealed class KometaStateController : KometaControllerBase
         _cache = cache;
         _problems = problems;
         _youTube = youTube;
+        _client = client;
+        _source = source;
     }
 
     private static PluginConfiguration Config => Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -58,7 +76,7 @@ public sealed class KometaStateController : KometaControllerBase
     /// <summary>
     /// Gets the overview the page opens with.
     /// </summary>
-    /// <returns>Version, setup state, libraries, counts, check status.</returns>
+    /// <returns>Version, setup state, libraries, counts, check status, and whether animethemes.moe answers.</returns>
     [HttpGet("State")]
     public async System.Threading.Tasks.Task<ActionResult> GetState()
     {
@@ -80,11 +98,33 @@ public sealed class KometaStateController : KometaControllerBase
                 empty = summaries.Count(s => s.Status == "empty"),
                 excluded = summaries.Count(s => s.Status == "excluded"),
                 manual = summaries.Count(s => s.Manual),
+                files = summaries.Sum(s => s.Files),
+                bytes = summaries.Sum(s => s.Bytes),
             },
+            source = _source.Status,
             sync = _runner.Status,
             lastCheck = new { utc = config.LastFullSyncUtc, summary = config.LastSyncSummary },
             youTube = new { enabled = config.EnableYouTubeImport, backend = youTube.Backend, available = youTube.Available, error = youTube.Error },
         });
+    }
+
+    /// <summary>
+    /// Asks animethemes.moe whether it answers now.
+    /// </summary>
+    /// <returns>Its status.</returns>
+    [HttpPost("Source/Check")]
+    public async System.Threading.Tasks.Task<ActionResult> CheckSource()
+    {
+        try
+        {
+            await _client.PingAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            // The status carries the reason.
+        }
+
+        return Json(_source.Status);
     }
 
     /// <summary>
@@ -113,6 +153,7 @@ public sealed class KometaStateController : KometaControllerBase
             .Select(id => id.ToString("D", CultureInfo.InvariantCulture))
             .ToList();
 
+        var matchingBefore = Matching(Config);
         Plugin.MutateConfiguration(c =>
         {
             c.LibraryIds.Clear();
@@ -144,6 +185,14 @@ public sealed class KometaStateController : KometaControllerBase
             c.YtDlpPath = string.IsNullOrWhiteSpace(settings.YtDlpPath) ? null : settings.YtDlpPath.Trim();
             c.NormalizeBounds();
         });
+
+        // A looser threshold found nothing new until the misses of the old one expired, up to 30 days
+        // later. Anime without a match are looked up again at the next check.
+        if (matchingBefore != Matching(Config))
+        {
+            _cache.RemoveByPrefix(TitleSearchResolver.CachePrefix);
+            _problems.ResetSchedules();
+        }
 
         _index.Invalidate();
         return Json(ToDto(Config));
@@ -236,6 +285,9 @@ public sealed class KometaStateController : KometaControllerBase
         _index.Invalidate();
         return NoContent();
     }
+
+    private static (bool TitleFallback, double Threshold, string Providers) Matching(PluginConfiguration c)
+        => (c.EnableTitleFallback, c.TitleMatchThreshold, string.Join(',', Sites.NormalizeProviderPriority(c.ProviderPriority)));
 
     private static SettingsDto ToDto(PluginConfiguration c) => new()
     {

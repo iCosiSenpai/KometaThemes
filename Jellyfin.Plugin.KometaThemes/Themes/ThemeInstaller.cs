@@ -70,8 +70,13 @@ public sealed class ThemeInstaller
     /// <summary>Suffix of a file being written. Never left behind.</summary>
     internal const string PartialSuffix = ".kt-part";
 
+    /// <summary>Suffix of a file between its old and its new name. Never left behind.</summary>
+    internal const string RenameSuffix = ".kt-rename";
+
     private const string LegacyRootThemeName = "theme.mp3";
     private static readonly TimeSpan DownloadDeadline = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan ScratchLifetime = TimeSpan.FromDays(1);
+    private static readonly string ScratchDirectory = Path.Combine(Path.GetTempPath(), "kometathemes");
 
     private readonly IHttpClientFactory _clientFactory;
     private readonly IMediaEncoder _mediaEncoder;
@@ -125,6 +130,7 @@ public sealed class ThemeInstaller
         using var folderLock = await _locks.AcquireAsync(target.Folder, cancellationToken).ConfigureAwait(false);
 
         var state = await _store.LoadAsync(target.Folder, cancellationToken).ConfigureAwait(false);
+        RecoverInterruptedWork(target.Folder, state);
         var max = config.MaxThemesPerSeason;
         var catalog = ThemeCatalog.All(animes, window);
         var desired = ThemePlanner.Desired(
@@ -136,7 +142,11 @@ public sealed class ThemeInstaller
             config.VideoSettings.VolumePercent,
             ForeignNames(target.Folder, state));
 
-        var plan = ThemePlanner.Build(state.Records, desired, (directory, name) => File.Exists(Path.Combine(target.Folder, directory, name)));
+        var plan = ThemePlanner.Build(
+            state.Records,
+            desired,
+            (directory, name) => File.Exists(Path.Combine(target.Folder, directory, name)),
+            (record, want) => ThemeCatalog.IsRefused(want.Choice.Theme, want.Media == MediaType.Audio ? config.AudioSettings : config.VideoSettings, want.Media, record.SourceUrl));
         if (redownload)
         {
             foreach (var (record, want) in plan.Keep.Concat(plan.Rename).ToList())
@@ -163,6 +173,18 @@ public sealed class ThemeInstaller
         }
 
         RenameAll(target, plan, result);
+        state.ItemId = target.ItemId;
+        state.AnimeIds = animes.Select(anime => anime.Id).ToList();
+
+        // Written before anything is fetched: what was deleted and renamed is on record whatever happens
+        // next, and a folder Jellyfin may not write to costs no download.
+        var needsRecord = plan.Download.Count > 0 || result.Changed;
+        if (needsRecord && await TrySaveAsync(target.Folder, state).ConfigureAwait(false) is { } refusal)
+        {
+            result.Failed++;
+            result.Errors.Add(refusal);
+            return result;
+        }
 
         if (plan.Download.Count > 0)
         {
@@ -174,10 +196,12 @@ public sealed class ThemeInstaller
             result.Deleted += RemoveLegacyRootCopy(target.Folder, state);
         }
 
-        state.ItemId = target.ItemId;
-        state.AnimeIds = animes.Select(anime => anime.Id).ToList();
         state.CheckedUtc = DateTime.UtcNow;
-        await SaveQuietlyAsync(target.Folder, state, cancellationToken).ConfigureAwait(false);
+        if (await TrySaveAsync(target.Folder, state).ConfigureAwait(false) is { } error && needsRecord)
+        {
+            result.Failed++;
+            result.Errors.Add(error);
+        }
 
         RemoveEmptyThemeDirectories(target.Folder);
         return result;
@@ -238,7 +262,7 @@ public sealed class ThemeInstaller
             state.SetOverride(record.ThemeId, record.Media, false);
         }
 
-        await _store.SaveAsync(folder, state, cancellationToken).ConfigureAwait(false);
+        await _store.SaveAsync(folder, state, CancellationToken.None).ConfigureAwait(false);
         RemoveEmptyThemeDirectories(folder);
         return record;
     }
@@ -278,7 +302,8 @@ public sealed class ThemeInstaller
             state.AnimeIds.Clear();
         }
 
-        await SaveQuietlyAsync(folder, state, cancellationToken).ConfigureAwait(false);
+        // Not cancellable: the files are gone already, and a record of them would be wrong.
+        await TrySaveAsync(folder, state).ConfigureAwait(false);
         RemoveEmptyThemeDirectories(folder);
         return deleted;
     }
@@ -304,6 +329,17 @@ public sealed class ThemeInstaller
         var directory = media == MediaType.Audio ? ThemeFileKinds.AudioDirectory : ThemeFileKinds.VideoDirectory;
         var extension = media == MediaType.Audio ? ".mp3" : NormalizeVideoExtension(Path.GetExtension(sourceFile));
         var taken = ExistingNames(Path.Combine(target.Folder, directory));
+
+        // The same video as the same theme again (another title or volume) replaces the first import.
+        var previous = state.Records.FirstOrDefault(r =>
+            r.Source == record.Source
+            && r.ThemeId == record.ThemeId
+            && string.Equals(r.EffectiveDirectory, directory, StringComparison.Ordinal));
+        if (previous != null)
+        {
+            taken.Remove(previous.FileName);
+        }
+
         var fileName = ThemeNaming.Unique(ThemeNaming.FileName(baseName, null, extension), taken);
         var path = Path.Combine(target.Folder, directory, fileName);
 
@@ -316,9 +352,18 @@ public sealed class ThemeInstaller
         record.ItemId = target.ItemId;
         record.SeasonNumber = target.SeasonNumber;
         record.DownloadedAt = DateTime.UtcNow;
+        if (previous != null)
+        {
+            state.Records.Remove(previous);
+            if (!string.Equals(previous.FileName, fileName, StringComparison.Ordinal))
+            {
+                TryDelete(Path.Combine(target.Folder, directory, previous.FileName));
+            }
+        }
+
         state.Records.Add(record);
         state.ItemId = target.ItemId;
-        await _store.SaveAsync(target.Folder, state, cancellationToken).ConfigureAwait(false);
+        await _store.SaveAsync(target.Folder, state, CancellationToken.None).ConfigureAwait(false);
         return fileName;
     }
 
@@ -374,13 +419,13 @@ public sealed class ThemeInstaller
         foreach (var (record, want) in plan.Rename)
         {
             var from = Path.Combine(target.Folder, record.EffectiveDirectory, record.FileName);
-            var temp = from + ".kt-rename";
+            var temp = from + RenameSuffix;
             try
             {
                 File.Move(from, temp, overwrite: false);
                 staged.Add((record, want, temp));
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(ex, "Could not rename {Path}", from);
             }
@@ -405,7 +450,7 @@ public sealed class ThemeInstaller
                 Describe(record, want);
                 result.Renamed++;
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(ex, "Could not rename {Path} to {Destination}", temp, destination);
                 TryMoveBack(temp, Path.Combine(target.Folder, record.EffectiveDirectory, record.FileName));
@@ -427,29 +472,50 @@ public sealed class ThemeInstaller
         FolderResult result,
         CancellationToken cancellationToken)
     {
+        RemoveStaleScratchFiles();
         using var parallel = new SemaphoreSlim(config.DegreeOfParallelism, config.DegreeOfParallelism);
-        var outcomes = await Task.WhenAll(downloads.Select(async download =>
+        using var recording = new SemaphoreSlim(1, 1);
+        await Task.WhenAll(downloads.Select(async download =>
         {
             await parallel.WaitAsync(cancellationToken).ConfigureAwait(false);
+            string? error;
             try
             {
-                return (download.Desired, download.Replaces, Error: await DownloadOneAsync(target, download.Desired, download.Replaces, config, cancellationToken).ConfigureAwait(false));
+                error = await DownloadOneAsync(target, download.Desired, download.Replaces, config, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 parallel.Release();
             }
-        })).ConfigureAwait(false);
 
-        foreach (var (want, replaces, error) in outcomes)
-        {
-            if (error != null)
+            // Every file is recorded the moment it is in place. They used to be recorded together at the
+            // end, so stopping a check, or restarting Jellyfin, left files nobody owned: the next check
+            // took them for the owner's and downloaded the same songs again under another name.
+            await recording.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
             {
-                result.Failed++;
-                result.Errors.Add($"{want.Choice.Code} {want.Choice.Title}: {error}".Trim());
-                continue;
+                Record(target, state, download.Desired, download.Replaces, error, result);
+                if (error == null)
+                {
+                    await TrySaveAsync(target.Folder, state).ConfigureAwait(false);
+                }
             }
+            finally
+            {
+                recording.Release();
+            }
+        })).ConfigureAwait(false);
+    }
 
+    private void Record(ThemeFolder target, FolderState state, DesiredFile want, ThemeRecord? replaces, string? error, FolderResult result)
+    {
+        if (error != null)
+        {
+            result.Failed++;
+            result.Errors.Add($"{want.Choice.Code} {want.Choice.Title}: {error}".Trim());
+        }
+        else
+        {
             if (replaces != null)
             {
                 state.Records.Remove(replaces);
@@ -512,11 +578,10 @@ public sealed class ThemeInstaller
             return "a file with the same name appeared";
         }
 
-        var scratch = Path.Combine(Path.GetTempPath(), "kometathemes");
-        Directory.CreateDirectory(scratch);
-        var source = Path.Combine(scratch, Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + Path.GetExtension(uri.AbsolutePath));
+        var source = Path.Combine(ScratchDirectory, Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + Path.GetExtension(uri.AbsolutePath));
         try
         {
+            Directory.CreateDirectory(ScratchDirectory);
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 deadline.CancelAfter(DownloadDeadline);
@@ -538,6 +603,11 @@ public sealed class ThemeInstaller
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            _logger.LogError(ex, "Could not start ffmpeg at {Path}", _mediaEncoder.EncoderPath);
+            return "ffmpeg could not be started; check its path in Jellyfin's playback settings";
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -639,6 +709,12 @@ public sealed class ThemeInstaller
             if (media == MediaType.Video && volume <= 0)
             {
                 args.Add("-an");
+            }
+            else if (media == MediaType.Video && volume >= 100)
+            {
+                // Nothing to change: encoding the sound again would only make it worse.
+                args.Add("-c:a");
+                args.Add("copy");
             }
             else
             {
@@ -805,7 +881,7 @@ public sealed class ThemeInstaller
                 return 1;
             }
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not compare theme.mp3 in {Folder}", folder);
         }
@@ -819,15 +895,77 @@ public sealed class ThemeInstaller
         return SHA256.HashData(stream);
     }
 
-    private async Task SaveQuietlyAsync(string folder, FolderState state, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes the state file. Never cancelled: it describes what is already on disk.
+    /// </summary>
+    /// <returns>Null on success, else a sentence for the owner.</returns>
+    private async Task<string?> TrySaveAsync(string folder, FolderState state)
     {
         try
         {
-            await _store.SaveAsync(folder, state, cancellationToken).ConfigureAwait(false);
+            await _store.SaveAsync(folder, state, CancellationToken.None).ConfigureAwait(false);
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not write the state file in {Folder}", folder);
+            return "Jellyfin cannot write in " + folder;
+        }
+    }
+
+    /// <summary>
+    /// Cleans up after a check that was killed: half-written files go, and a file caught between two
+    /// names gets the recorded one back.
+    /// </summary>
+    private void RecoverInterruptedWork(string folder, FolderState state)
+    {
+        foreach (var directory in new[] { ThemeFileKinds.AudioDirectory, ThemeFileKinds.VideoDirectory })
+        {
+            var path = Path.Combine(folder, directory);
+            try
+            {
+                if (!Directory.Exists(path))
+                {
+                    continue;
+                }
+
+                foreach (var partial in Directory.EnumerateFiles(path, "*" + PartialSuffix).ToList())
+                {
+                    TryDelete(partial);
+                }
+
+                foreach (var record in state.Records.Where(r => string.Equals(r.EffectiveDirectory, directory, StringComparison.Ordinal) && ThemeNaming.IsPlainFileName(r.FileName)))
+                {
+                    var recorded = Path.Combine(path, record.FileName);
+                    if (!File.Exists(recorded) && File.Exists(recorded + RenameSuffix))
+                    {
+                        TryMoveBack(recorded + RenameSuffix, recorded);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not look for unfinished files in {Path}", path);
+            }
+        }
+    }
+
+    /// <summary>Removes downloads a killed server left in the scratch folder, which only this class uses.</summary>
+    private void RemoveStaleScratchFiles()
+    {
+        try
+        {
+            if (Directory.Exists(ScratchDirectory))
+            {
+                foreach (var file in new DirectoryInfo(ScratchDirectory).EnumerateFiles().Where(f => DateTime.UtcNow - f.LastWriteTimeUtc > ScratchLifetime).ToList())
+                {
+                    TryDelete(file.FullName);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not clean {Path}", ScratchDirectory);
         }
     }
 
@@ -843,7 +981,7 @@ public sealed class ThemeInstaller
                     Directory.Delete(path);
                 }
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogDebug(ex, "Could not remove empty folder {Path}", path);
             }
@@ -874,7 +1012,7 @@ public sealed class ThemeInstaller
         {
             File.Move(from, to, overwrite: false);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not restore {Path}", to);
         }

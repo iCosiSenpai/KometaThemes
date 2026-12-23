@@ -21,6 +21,7 @@ using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.KometaThemes.Api;
@@ -51,6 +52,7 @@ public sealed class KometaItemsController : KometaControllerBase
     private readonly ActivityLog _activity;
     private readonly YouTubeImportService _youTube;
     private readonly LibraryWatcher _events;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<KometaItemsController> _logger;
 
     /// <summary>
@@ -71,6 +73,7 @@ public sealed class KometaItemsController : KometaControllerBase
     /// <param name="activity">Activity list.</param>
     /// <param name="youTube">YouTube import.</param>
     /// <param name="events">Library events, to avoid processing an item twice.</param>
+    /// <param name="lifetime">Tells when Jellyfin stops.</param>
     /// <param name="logger">Logger.</param>
     public KometaItemsController(
         ILibraryManager libraryManager,
@@ -88,6 +91,7 @@ public sealed class KometaItemsController : KometaControllerBase
         ActivityLog activity,
         YouTubeImportService youTube,
         LibraryWatcher events,
+        IHostApplicationLifetime lifetime,
         ILogger<KometaItemsController> logger)
     {
         _libraryManager = libraryManager;
@@ -105,10 +109,13 @@ public sealed class KometaItemsController : KometaControllerBase
         _activity = activity;
         _youTube = youTube;
         _events = events;
+        _lifetime = lifetime;
         _logger = logger;
     }
 
     private static PluginConfiguration Config => Plugin.Instance?.Configuration ?? new PluginConfiguration();
+
+    private CancellationToken Stopping => _lifetime.ApplicationStopping;
 
     /// <summary>
     /// Lists the managed series and movies.
@@ -163,25 +170,7 @@ public sealed class KometaItemsController : KometaControllerBase
             return error!;
         }
 
-        // Ask again: the IDs and titles, then the franchise of whatever they find, so a season added
-        // to animethemes.moe since the last check is seen now rather than in a week.
-        _resolver.Forget(owner);
-        try
-        {
-            var resolution = (await _resolver.ResolveAsync([owner], Config, HttpContext.RequestAborted).ConfigureAwait(false))[owner.Id];
-            if (resolution.State == MatchState.Matched)
-            {
-                var root = resolution.Animes[0];
-                _seasons.Forget(root, root.GetExternalId(Sites.AniList));
-                _resolver.ForgetAnime([root.Id]);
-            }
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogDebug(ex, "Could not refresh the lookups of {Name}", owner.Name);
-        }
-
-        await RunAsync(owner, redownload).ConfigureAwait(false);
+        await RunAsync(owner, redownload, fresh: true).ConfigureAwait(false);
         return await DetailAsync(owner).ConfigureAwait(false);
     }
 
@@ -199,21 +188,14 @@ public sealed class KometaItemsController : KometaControllerBase
             return error!;
         }
 
-        try
+        var resolution = (await _resolver.ResolveAsync([owner], Config, HttpContext.RequestAborted).ConfigureAwait(false))[owner.Id];
+        if (resolution.State != MatchState.Matched)
         {
-            var resolution = (await _resolver.ResolveAsync([owner], Config, HttpContext.RequestAborted).ConfigureAwait(false))[owner.Id];
-            if (resolution.State != MatchState.Matched)
-            {
-                return Json(Array.Empty<AnimeDto>());
-            }
+            return Json(Array.Empty<AnimeDto>());
+        }
 
-            var entries = await _seasons.GetFranchiseAsync(resolution.Animes[0], owner, HttpContext.RequestAborted).ConfigureAwait(false);
-            return Json(entries.Select(anime => ItemDetailsBuilder.ToDto(anime)));
-        }
-        catch (HttpRequestException)
-        {
-            return Error(StatusCodes.Status502BadGateway, "animethemes.moe could not be reached. Try again in a moment.");
-        }
+        var entries = await _seasons.GetFranchiseAsync(resolution.Animes[0], owner, HttpContext.RequestAborted).ConfigureAwait(false);
+        return Json(entries.Select(anime => ItemDetailsBuilder.ToDto(anime)));
     }
 
     /// <summary>
@@ -234,16 +216,7 @@ public sealed class KometaItemsController : KometaControllerBase
             return error ?? Error(StatusCodes.Status404NotFound, "This item no longer exists.");
         }
 
-        Anime? anime;
-        try
-        {
-            anime = await _resolver.GetAnimeAsync(request.AnimeId, HttpContext.RequestAborted).ConfigureAwait(false);
-        }
-        catch (HttpRequestException)
-        {
-            return Error(StatusCodes.Status502BadGateway, "animethemes.moe could not be reached. Try again in a moment.");
-        }
-
+        var anime = await _resolver.GetAnimeAsync(request.AnimeId, HttpContext.RequestAborted).ConfigureAwait(false);
         if (anime == null)
         {
             return Error(StatusCodes.Status404NotFound, "That entry is not on animethemes.moe.");
@@ -297,7 +270,7 @@ public sealed class KometaItemsController : KometaControllerBase
         });
 
         _resolver.Forget(owner);
-        await RunAsync(owner, false).ConfigureAwait(false);
+        await RunAsync(owner, config => _processor.UnmatchAsync(owner, itemId, config, Stopping)).ConfigureAwait(false);
         return await DetailAsync(owner).ConfigureAwait(false);
     }
 
@@ -337,7 +310,7 @@ public sealed class KometaItemsController : KometaControllerBase
         if (deleteFiles)
         {
             var deleted = await DeleteAllAsync(owner).ConfigureAwait(false);
-            _activity.Add(ActivityKind.Removed, owner.Id, owner.Name, string.Create(CultureInfo.InvariantCulture, $"Excluded; removed {deleted} file(s)"));
+            _activity.Add(ActivityKind.Removed, owner.Id, owner.Name, deleted == 0 ? "Excluded" : $"Excluded; removed {ActivityLog.Files(deleted)}");
         }
 
         return await DetailAsync(owner).ConfigureAwait(false);
@@ -393,6 +366,18 @@ public sealed class KometaItemsController : KometaControllerBase
             return Error(StatusCodes.Status400BadRequest, "Themes cannot be stored for this item.");
         }
 
+        if (themeId <= 0)
+        {
+            return Error(StatusCodes.Status400BadRequest, "That is not a theme of animethemes.moe.");
+        }
+
+        // Checked only when the themes of the folder are known: during an outage they may not be.
+        var known = (await _details.BuildAsync(owner, Config, HttpContext.RequestAborted).ConfigureAwait(false)).Folders.FirstOrDefault(f => f.ItemId == itemId);
+        if (known is { Themes.Count: > 0 } && known.Themes.All(t => t.ThemeId != themeId))
+        {
+            return Error(StatusCodes.Status404NotFound, "This anime has no such theme. Reload the page to see its current ones.");
+        }
+
         var change = request.Change?.ToLowerInvariant() ?? "both";
         if (change is "audio" or "both")
         {
@@ -430,16 +415,7 @@ public sealed class KometaItemsController : KometaControllerBase
             return Error(StatusCodes.Status400BadRequest, "Themes cannot be stored for this item.");
         }
 
-        ThemeRecord? removed;
-        try
-        {
-            removed = await _installer.DeleteRecordedFileAsync(folder.Folder, directory, name, HttpContext.RequestAborted).ConfigureAwait(false);
-        }
-        catch (IOException ex)
-        {
-            return Error(StatusCodes.Status500InternalServerError, "The file could not be deleted: " + ex.Message);
-        }
-
+        var removed = await _installer.DeleteRecordedFileAsync(folder.Folder, directory, name, HttpContext.RequestAborted).ConfigureAwait(false);
         if (removed == null)
         {
             return Error(StatusCodes.Status404NotFound, "KometaThemes did not write that file, so it does not delete it. Remove it from the folder yourself if you want it gone.");
@@ -469,16 +445,9 @@ public sealed class KometaItemsController : KometaControllerBase
         }
 
         var item = _libraryManager.GetItemById(itemId);
-        try
-        {
-            var results = await _client.SearchAsync(q.Trim(), HttpContext.RequestAborted).ConfigureAwait(false);
-            var ranked = TitleSearchResolver.Rank(item, q, results);
-            return Json(ranked.Take(12).Select(r => ItemDetailsBuilder.ToDto(r.Anime, r.Score)));
-        }
-        catch (HttpRequestException)
-        {
-            return Error(StatusCodes.Status502BadGateway, "animethemes.moe could not be reached. Try again in a moment.");
-        }
+        var results = await _client.SearchAsync(q.Trim(), HttpContext.RequestAborted).ConfigureAwait(false);
+        var ranked = TitleSearchResolver.Rank(item, q, results);
+        return Json(ranked.Take(12).Select(r => ItemDetailsBuilder.ToDto(r.Anime, r.Score)));
     }
 
     /// <summary>
@@ -489,17 +458,10 @@ public sealed class KometaItemsController : KometaControllerBase
     [HttpGet("Anime/{animeId:int}")]
     public async Task<ActionResult> GetAnime([FromRoute] int animeId)
     {
-        try
-        {
-            var anime = await _resolver.GetAnimeAsync(animeId, HttpContext.RequestAborted).ConfigureAwait(false);
-            return anime == null
-                ? Error(StatusCodes.Status404NotFound, "That entry is not on animethemes.moe.")
-                : Json(new { anime = ItemDetailsBuilder.ToDto(anime), themes = ItemDetailsBuilder.Themes(anime) });
-        }
-        catch (HttpRequestException)
-        {
-            return Error(StatusCodes.Status502BadGateway, "animethemes.moe could not be reached. Try again in a moment.");
-        }
+        var anime = await _resolver.GetAnimeAsync(animeId, HttpContext.RequestAborted).ConfigureAwait(false);
+        return anime == null
+            ? Error(StatusCodes.Status404NotFound, "That entry is not on animethemes.moe.")
+            : Json(new { anime = ItemDetailsBuilder.ToDto(anime), themes = ItemDetailsBuilder.Themes(anime) });
     }
 
     /// <summary>
@@ -572,12 +534,17 @@ public sealed class KometaItemsController : KometaControllerBase
                     SourceUrl = YouTubeUrlParser.BuildWatchUrl(videoId),
                     Title = title,
                 };
-                await _installer.ImportAsync(folder, download.FilePath, media.Media, record, baseName, media.Volume, HttpContext.RequestAborted).ConfigureAwait(false);
+                await _installer.ImportAsync(folder, download.FilePath, media.Media, record, baseName, media.Volume, Stopping).ConfigureAwait(false);
             }
 
             _activity.Add(ActivityKind.Imported, owner.Id, owner.Name, $"Imported {code} {title} from YouTube");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            _logger.LogError(ex, "ffmpeg could not be started");
+            return Error(StatusCodes.Status500InternalServerError, "ffmpeg could not be started. Check its path in Jellyfin's playback settings.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "YouTube import failed for {Name}", owner.Name);
             return Error(StatusCodes.Status500InternalServerError, "The video could not be converted: " + ex.Message);
@@ -626,7 +593,16 @@ public sealed class KometaItemsController : KometaControllerBase
         return itemId == owner.Id ? targets.Root : targets.Seasons.FirstOrDefault(s => s.Season.Id == itemId)?.Folder;
     }
 
-    private async Task RunAsync(BaseItem owner, bool redownload)
+    /// <summary>
+    /// Brings an anime up to date. Leaving the page does not stop it: half of the songs of an anime is
+    /// not what the owner asked for. Only Jellyfin shutting down does.
+    /// </summary>
+    private Task RunAsync(BaseItem owner, bool redownload, bool fresh = false)
+        => RunAsync(owner, config => fresh
+            ? _processor.RefreshAsync(owner, config, redownload, Stopping)
+            : _processor.ProcessAsync(owner, config, redownload, Stopping));
+
+    private async Task RunAsync(BaseItem owner, Func<PluginConfiguration, Task> work)
     {
         _events.MarkProcessed(owner.Id);
         var config = Config;
@@ -637,13 +613,9 @@ public sealed class KometaItemsController : KometaControllerBase
 
         try
         {
-            await _processor.ProcessAsync(owner, config, redownload, HttpContext.RequestAborted).ConfigureAwait(false);
+            await work(config).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not (OperationCanceledException or HttpRequestException))
         {
             _logger.LogError(ex, "Could not process {Name}", owner.Name);
             _problems.Record(owner, ProblemKind.DownloadFailed, ex.Message);
@@ -665,15 +637,15 @@ public sealed class KometaItemsController : KometaControllerBase
         folders.AddRange(targets.Seasons.Select(s => s.Folder));
         foreach (var folder in folders)
         {
-            deleted += await _installer.DeleteAllAsync(folder.Folder, owner is MediaBrowser.Controller.Entities.Movies.Movie ? owner.Id : null, HttpContext.RequestAborted).ConfigureAwait(false);
+            deleted += await _installer.DeleteAllAsync(folder.Folder, owner is MediaBrowser.Controller.Entities.Movies.Movie ? owner.Id : null, Stopping).ConfigureAwait(false);
         }
 
         if (deleted > 0)
         {
-            await _refresher.RefreshAsync(owner, HttpContext.RequestAborted).ConfigureAwait(false);
+            await _refresher.RefreshAsync(owner, Stopping).ConfigureAwait(false);
             foreach (var season in targets.Seasons)
             {
-                await _refresher.RefreshAsync(season.Season, HttpContext.RequestAborted).ConfigureAwait(false);
+                await _refresher.RefreshAsync(season.Season, Stopping).ConfigureAwait(false);
             }
         }
 

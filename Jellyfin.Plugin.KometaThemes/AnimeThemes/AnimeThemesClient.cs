@@ -2,32 +2,31 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.KometaThemes.Api;
+using Jellyfin.Plugin.KometaThemes.Http;
 using Jellyfin.Plugin.KometaThemes.Models;
-using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.KometaThemes.AnimeThemes;
 
 /// <summary>
-/// Client of the animethemes.moe JSON:API.
+/// Client of the animethemes.moe GraphQL API.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Failures are reported in one way only: a request that could not be answered (network error,
-/// timeout, 5xx after retries, unreadable body) throws <see cref="HttpRequestException"/>, while an
-/// answer that simply has no data returns an empty result. Callers can then tell "not on
-/// animethemes.moe" from "animethemes.moe is unreachable".
+/// Up to 2.1 the plugin read the REST API at <c>api.animethemes.moe</c>, which was switched off in
+/// November 2026: every route answers 503. The same data, with the same IDs and the same file links, is
+/// served at <c>graphql.animethemes.moe</c>.
 /// </para>
 /// <para>
-/// Filters are always scoped to the anime type (<c>filter[anime][id]</c>). The API applies an
-/// unscoped filter to every included relation too, so 2.0's <c>filter[id]=1386</c> also filtered the
-/// themes, resources and images by that ID and returned an anime with none of them: every title match
-/// and every manual match then looked like an entry without themes.
+/// A request that was not answered in full throws <see cref="HttpRequestException"/>, and an answer
+/// without the anime returns nothing, so callers can tell "not on animethemes.moe" from
+/// "animethemes.moe is unreachable". An answer that carries errors counts as unanswered even when some
+/// of its data arrived: a missing part would otherwise be remembered as an anime without themes, and
+/// the files it already has would be removed.
 /// </para>
 /// </remarks>
 public sealed class AnimeThemesClient
@@ -35,101 +34,109 @@ public sealed class AnimeThemesClient
     /// <summary>Name of the configured HTTP client.</summary>
     public const string HttpClientName = "AnimeThemes";
 
-    /// <summary>Relations included with every anime: covers, songs and artists, versions, files, external IDs, franchise, other titles.</summary>
-    internal const string DetailInclude = "images,animethemes.song.artists,animethemes.animethemeentries.videos.audio,resources,series,animesynonyms";
+    /// <summary>GraphQL endpoint.</summary>
+    public static readonly Uri Endpoint = new("https://graphql.animethemes.moe/");
 
-    /// <summary>Largest page the API serves.</summary>
-    private const int PageSize = 100;
+    private const string Service = "animethemes.moe";
 
-    /// <summary>Anime per detail request: each carries all its themes and files, so pages stay small.</summary>
-    private const int DetailBatch = 10;
+    /// <summary>
+    /// Anime per detail request. Each brings every song and file it has: fifty are about 160 KB and
+    /// take two seconds (measured on 2026-12-23).
+    /// </summary>
+    private const int Batch = 50;
 
-    private const int MaxPages = 5;
+    private const string PingQuery = "query { name: __typename }";
+
+    private const string ExternalSiteQuery =
+        "query ($site: ResourceSite!, $ids: [Int!]) { findAnimeByExternalSite(site: $site, id: $ids) {" + AnimeThemesSchema.DetailFields + "} }";
+
+    private const string AnimeQuery =
+        "query ($ids: Mixed) { animePagination(first: 100, where: { column: ID, operator: IN, value: $ids }) { data {" + AnimeThemesSchema.DetailFields + "} } }";
+
+    private const string SearchQuery =
+        "query ($text: String!) { search(search: $text, first: 15) { anime {" + AnimeThemesSchema.SummaryFields + "} } }";
+
+    private const string SeriesQuery =
+        "query ($slug: String!) { series(slug: $slug) { id name slug anime(first: 100) { nodes {" + AnimeThemesSchema.SummaryFields + "} } } }";
 
     private readonly IHttpClientFactory _clientFactory;
+    private readonly SourceHealth _health;
     private readonly ILogger<AnimeThemesClient> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="AnimeThemesClient"/> class.
     /// </summary>
     /// <param name="clientFactory">HTTP client factory.</param>
+    /// <param name="health">Where the outcome of every request is noted.</param>
     /// <param name="logger">Logger.</param>
-    public AnimeThemesClient(IHttpClientFactory clientFactory, ILogger<AnimeThemesClient> logger)
+    public AnimeThemesClient(IHttpClientFactory clientFactory, SourceHealth health, ILogger<AnimeThemesClient> logger)
     {
         _clientFactory = clientFactory;
+        _health = health;
         _logger = logger;
     }
 
     /// <summary>
+    /// Asks for nothing, to find out whether animethemes.moe answers.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A task.</returns>
+    /// <exception cref="HttpRequestException">animethemes.moe could not be reached.</exception>
+    public async Task PingAsync(CancellationToken cancellationToken)
+        => await AskAsync<AnimeThemesSchema.PingData>(PingQuery, new { }, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
     /// Finds anime by their ID on another site, in batches.
     /// </summary>
-    /// <remarks>
-    /// The resource filter also limits the included resources to that site, so the anime returned
-    /// here carry only the link that matched. <see cref="GetAnimeAsync(IEnumerable{int}, CancellationToken)"/> returns them all.
-    /// </remarks>
-    /// <param name="site">Site name as animethemes.moe spells it, such as <c>AniList</c>.</param>
+    /// <param name="site">Site name, such as <c>AniList</c>.</param>
     /// <param name="ids">IDs on that site.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An entry for every requested ID; empty when animethemes.moe has none.</returns>
     /// <exception cref="HttpRequestException">animethemes.moe could not be reached.</exception>
     public async Task<Dictionary<string, Anime[]>> FindByExternalIdsAsync(string site, IEnumerable<string> ids, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(site);
+        ArgumentNullException.ThrowIfNull(ids);
+
         var requested = ids
             .Select(id => id?.Trim() ?? string.Empty)
             .Where(id => id.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+            .ToList();
+        var result = requested.ToDictionary(id => id, _ => Array.Empty<Anime>(), StringComparer.OrdinalIgnoreCase);
 
-        var result = new Dictionary<string, Anime[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (var batch in requested.Chunk(PageSize))
+        // The API stores IDs as positive integers, so anything else cannot match and is not sent.
+        var numbers = requested
+            .Select(id => (Text: id, Number: int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0))
+            .Where(pair => pair.Number > 0)
+            .ToList();
+        if (AnimeThemesSchema.SiteName(site) is not { } siteName)
         {
-            // Only numeric IDs can match: the API stores external IDs as integers. Anything else is
-            // answered locally instead of producing a malformed filter.
-            var numeric = batch
-                .Select(id => (Raw: id, Ok: int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n), Value: n))
-                .ToArray();
+            return result;
+        }
 
-            var found = new Dictionary<int, List<Anime>>();
-            var valid = numeric.Where(n => n.Ok).Select(n => n.Value).Distinct().ToArray();
-            if (valid.Length > 0)
+        foreach (var batch in numbers.Chunk(Batch))
+        {
+            AnimeThemesSchema.ExternalSiteData data;
+            try
             {
-                var query = new Dictionary<string, string?>
-                {
-                    ["filter[resource][external_id]"] = string.Join(',', valid.Select(v => v.ToString(CultureInfo.InvariantCulture))),
-                    ["filter[resource][site]"] = site,
-
-                    // Without this the resource filter is ignored and the API returns an arbitrary page.
-                    ["filter[has]"] = "resources",
-                    ["page[size]"] = PageSize.ToString(CultureInfo.InvariantCulture),
-                    ["include"] = DetailInclude,
-                };
-
-                foreach (var anime in await GetAllPagesAsync(QueryHelpers.AddQueryString("anime", query), cancellationToken).ConfigureAwait(false))
-                {
-                    // Re-check the link: never trust that a returned anime belongs to a requested ID.
-                    foreach (var resource in anime.Resources ?? [])
-                    {
-                        if (resource.ExternalId is { } externalId
-                            && string.Equals(resource.Site, site, StringComparison.OrdinalIgnoreCase)
-                            && valid.Contains(externalId))
-                        {
-                            if (!found.TryGetValue(externalId, out var list))
-                            {
-                                found[externalId] = list = [];
-                            }
-
-                            if (list.All(a => a.Id != anime.Id))
-                            {
-                                list.Add(anime);
-                            }
-                        }
-                    }
-                }
+                var variables = new { site = siteName, ids = batch.Select(pair => pair.Number).Distinct().ToArray() };
+                data = await AskAsync<AnimeThemesSchema.ExternalSiteData>(ExternalSiteQuery, variables, cancellationToken, optional: IsDeprecated(site)).ConfigureAwait(false);
+            }
+            catch (GraphQlRejectedException ex) when (IsDeprecated(site))
+            {
+                _logger.LogInformation("animethemes.moe no longer looks anime up by {Site} ID: {Reason}", site, ex.Message);
+                return result;
             }
 
-            foreach (var (raw, ok, value) in numeric)
+            var found = Models(data.FindAnimeByExternalSite);
+            foreach (var (text, number) in batch)
             {
-                result[raw] = ok && found.TryGetValue(value, out var list) ? list.ToArray() : [];
+                // The link is checked again: an answer is only trusted for the ID it carries.
+                result[text] = found
+                    .Where(anime => (anime.Resources ?? []).Any(resource =>
+                        resource.ExternalId == number && string.Equals(resource.Site, site, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
             }
         }
 
@@ -137,7 +144,7 @@ public sealed class AnimeThemesClient
             "animethemes.moe lookup by {Site}: {Found} of {Requested} IDs found",
             site,
             result.Count(pair => pair.Value.Length > 0),
-            requested.Length);
+            requested.Count);
         return result;
     }
 
@@ -155,16 +162,8 @@ public sealed class AnimeThemesClient
             return [];
         }
 
-        var uri = QueryHelpers.AddQueryString("search", new Dictionary<string, string?>
-        {
-            ["q"] = title.Trim(),
-            ["fields[search]"] = "anime",
-            ["include[anime]"] = "images,animethemes,animesynonyms,series",
-            ["page[limit]"] = "15",
-        });
-
-        var response = await GetJsonAsync<SearchResponse>(uri, cancellationToken).ConfigureAwait(false);
-        return response?.Search?.Anime?.ToArray() ?? [];
+        var data = await AskAsync<AnimeThemesSchema.SearchData>(SearchQuery, new { text = title.Trim() }, cancellationToken).ConfigureAwait(false);
+        return Models(data.Search?.Anime).ToArray();
     }
 
     /// <summary>
@@ -175,10 +174,7 @@ public sealed class AnimeThemesClient
     /// <returns>The anime, or null when it does not exist.</returns>
     /// <exception cref="HttpRequestException">animethemes.moe could not be reached.</exception>
     public async Task<Anime?> GetAnimeAsync(int id, CancellationToken cancellationToken)
-    {
-        var found = await GetAnimeAsync([id], cancellationToken).ConfigureAwait(false);
-        return found.Count > 0 ? found[0] : null;
-    }
+        => await GetAnimeAsync([id], cancellationToken).ConfigureAwait(false) is [var anime, ..] ? anime : null;
 
     /// <summary>
     /// Gets several anime with all their themes.
@@ -189,22 +185,18 @@ public sealed class AnimeThemesClient
     /// <exception cref="HttpRequestException">animethemes.moe could not be reached.</exception>
     public async Task<IReadOnlyList<Anime>> GetAnimeAsync(IEnumerable<int> ids, CancellationToken cancellationToken)
     {
-        var wanted = ids.Where(id => id > 0).Distinct().ToArray();
-        var result = new List<Anime>();
-        foreach (var batch in wanted.Chunk(DetailBatch))
-        {
-            var uri = QueryHelpers.AddQueryString("anime", new Dictionary<string, string?>
-            {
-                ["filter[anime][id]"] = string.Join(',', batch.Select(id => id.ToString(CultureInfo.InvariantCulture))),
-                ["page[size]"] = PageSize.ToString(CultureInfo.InvariantCulture),
-                ["include"] = DetailInclude,
-            });
+        ArgumentNullException.ThrowIfNull(ids);
 
-            // Re-check the IDs: an ignored filter must never hand back unrelated anime.
-            result.AddRange((await GetAllPagesAsync(uri, cancellationToken).ConfigureAwait(false)).Where(anime => batch.Contains(anime.Id)));
+        var result = new List<Anime>();
+        foreach (var batch in ids.Where(id => id > 0).Distinct().Chunk(Batch))
+        {
+            var data = await AskAsync<AnimeThemesSchema.AnimeData>(AnimeQuery, new { ids = batch }, cancellationToken).ConfigureAwait(false);
+
+            // An ignored filter must never hand back unrelated anime.
+            result.AddRange(Models(data.AnimePagination?.Data).Where(anime => batch.Contains(anime.Id)));
         }
 
-        return result.DistinctBy(anime => anime.Id).ToList();
+        return result;
     }
 
     /// <summary>
@@ -212,7 +204,7 @@ public sealed class AnimeThemesClient
     /// </summary>
     /// <param name="slug">Series slug, such as <c>kaguya_sama_wa_kokurasetai</c>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The entries of the franchise without their themes; empty when the series does not exist.</returns>
+    /// <returns>The entries of the franchise without their files; empty when the series does not exist.</returns>
     /// <exception cref="HttpRequestException">animethemes.moe could not be reached.</exception>
     public async Task<IReadOnlyList<Anime>> GetSeriesAsync(string slug, CancellationToken cancellationToken)
     {
@@ -221,100 +213,49 @@ public sealed class AnimeThemesClient
             return [];
         }
 
-        var uri = QueryHelpers.AddQueryString("series/" + Uri.EscapeDataString(slug.Trim()), "include", "anime");
-        using var document = await GetDocumentAsync(uri, cancellationToken).ConfigureAwait(false);
-        if (document == null
-            || !document.RootElement.TryGetProperty("series", out var series)
-            || series.ValueKind != JsonValueKind.Object
-            || !series.TryGetProperty("anime", out var members)
-            || members.ValueKind != JsonValueKind.Array)
-        {
-            return [];
-        }
-
-        return Read<List<Anime>>(members) ?? [];
-    }
-
-    private async Task<List<Anime>> GetAllPagesAsync(string firstUri, CancellationToken cancellationToken)
-    {
-        var all = new List<Anime>();
-        string? next = firstUri;
-        for (var page = 0; page < MaxPages && next != null; page++)
-        {
-            using var document = await GetDocumentAsync(next, cancellationToken).ConfigureAwait(false);
-            if (document == null)
-            {
-                break;
-            }
-
-            var root = document.RootElement;
-            if (root.TryGetProperty("anime", out var list) && list.ValueKind == JsonValueKind.Array)
-            {
-                all.AddRange(Read<List<Anime>>(list) ?? []);
-            }
-
-            next = root.TryGetProperty("links", out var links)
-                && links.TryGetProperty("next", out var nextElement)
-                && nextElement.ValueKind == JsonValueKind.String
-                    ? nextElement.GetString()
-                    : null;
-        }
-
-        return all;
-    }
-
-    private async Task<T?> GetJsonAsync<T>(string uri, CancellationToken cancellationToken)
-        where T : class
-    {
-        using var document = await GetDocumentAsync(uri, cancellationToken).ConfigureAwait(false);
-        return document == null ? null : Read<T>(document.RootElement);
-    }
-
-    private static T? Read<T>(JsonElement element)
-        where T : class
-    {
-        try
-        {
-            return element.Deserialize<T>();
-        }
-        catch (JsonException ex)
-        {
-            throw new HttpRequestException("animethemes.moe sent data in an unexpected shape.", ex);
-        }
+        var data = await AskAsync<AnimeThemesSchema.SeriesData>(SeriesQuery, new { slug = slug.Trim() }, cancellationToken).ConfigureAwait(false);
+        return Models(data.Series?.Anime?.Nodes);
     }
 
     /// <summary>
-    /// Fetches a JSON document. Null means "no such resource"; anything that prevents an answer throws.
+    /// Tells whether animethemes.moe marks lookups by a site as deprecated. They work today; the day
+    /// they stop, anime with only that ID fall back to their titles instead of looking like an outage.
     /// </summary>
-    private async Task<JsonDocument?> GetDocumentAsync(string uri, CancellationToken cancellationToken)
+    private static bool IsDeprecated(string site) => string.Equals(site, Sites.Kitsu, StringComparison.OrdinalIgnoreCase);
+
+    private static List<Anime> Models(IEnumerable<AnimeThemesSchema.AnimeNode?>? nodes)
+        => (nodes ?? []).OfType<AnimeThemesSchema.AnimeNode>().Select(node => node.ToModel()).DistinctBy(anime => anime.Id).ToList();
+
+    private async Task<T> AskAsync<T>(string query, object variables, CancellationToken cancellationToken, bool optional = false)
+        where T : class
     {
-        var client = _clientFactory.CreateClient(HttpClientName);
-        using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound)
-        {
-            return null;
-        }
-
-        if (!response.IsSuccessStatusCode)
-        {
-            // 4xx other than 404 means the request itself is wrong; still not "no data", so report it.
-            throw new HttpRequestException(
-                string.Create(CultureInfo.InvariantCulture, $"animethemes.moe answered {(int)response.StatusCode} for {uri}"),
-                null,
-                response.StatusCode);
-        }
-
         try
         {
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
+            var client = _clientFactory.CreateClient(HttpClientName);
+            var answer = await GraphQl.AskAsync<T>(client, Service, query, variables, cancellationToken).ConfigureAwait(false);
+            if (answer.Errors.Count > 0)
             {
-                return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+                throw new GraphQlRejectedException(Service + " refused the request: " + answer.Errors[0]);
             }
+
+            if ((int)answer.Status is < 200 or > 299)
+            {
+                throw GraphQl.Refused(Service, answer.Status);
+            }
+
+            var data = answer.Data ?? throw new HttpRequestException(Service + " sent an empty answer");
+            _health.Succeeded();
+            return data;
         }
-        catch (JsonException ex)
+        catch (GraphQlRejectedException) when (optional)
         {
-            throw new HttpRequestException("animethemes.moe sent a response that is not valid JSON.", ex);
+            // The service answers; it just does not know this question any more.
+            throw;
+        }
+        catch (HttpRequestException ex)
+        {
+            _health.Failed(ex);
+            throw;
         }
     }
 }

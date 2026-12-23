@@ -17,7 +17,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Name of the plugin page.</summary>
     public const string PageName = "KometaThemes";
 
-    private static readonly object ConfigurationWriteLock = new();
+    private static readonly object ConfigurationLock = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Plugin"/> class.
@@ -30,7 +30,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         ArgumentNullException.ThrowIfNull(applicationPaths);
         Instance = this;
 
-        lock (ConfigurationWriteLock)
+        lock (ConfigurationLock)
         {
             if (ConfigurationMigrator.Migrate(Configuration))
             {
@@ -71,13 +71,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             return false;
         }
 
-        lock (ConfigurationWriteLock)
+        lock (ConfigurationLock)
         {
             mutate(plugin.Configuration);
             plugin.SaveConfiguration();
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Reads the lists <see cref="MutateConfiguration"/> changes in place, under the same lock.
+    /// </summary>
+    /// <typeparam name="T">Result type.</typeparam>
+    /// <param name="read">The read. Runs under the lock; do no I/O in it.</param>
+    /// <returns>Its result.</returns>
+    internal static T ReadConfigurationLists<T>(Func<T> read)
+    {
+        lock (ConfigurationLock)
+        {
+            return read();
+        }
     }
 
     /// <inheritdoc />

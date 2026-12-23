@@ -108,10 +108,20 @@ public sealed class ItemTargetFinder
         });
 
         var firstAired = season.PremiereDate
-            ?? episodes.Where(e => e.PremiereDate.HasValue).Select(e => e.PremiereDate).Min();
+            ?? FirstAired(season.IndexNumber, episodes.Select(e => (e.ParentIndexNumber, e.PremiereDate)).ToList());
         var year = firstAired?.Year ?? season.ProductionYear;
         return new LibrarySeason(season.IndexNumber ?? 0, year, firstAired?.Month, episodes.Count);
     }
+
+    /// <summary>
+    /// The first air date of a season's episodes. A file with an odd name in the folder can be read as an
+    /// episode of another season, years away: those count only when nothing else has a date.
+    /// </summary>
+    /// <param name="season">The season's number.</param>
+    /// <param name="episodes">Season number and air date of the episodes in its folder.</param>
+    /// <returns>The date, or null.</returns>
+    internal static DateTime? FirstAired(int? season, IReadOnlyList<(int? Season, DateTime? Aired)> episodes)
+        => episodes.Where(e => e.Season == season).Min(e => e.Aired) ?? episodes.Min(e => e.Aired);
 
     private static string? Folder(BaseItem item)
     {

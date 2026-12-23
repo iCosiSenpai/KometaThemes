@@ -1,0 +1,292 @@
+{
+ "data": {
+  "series": {
+   "id": 223,
+   "name": "Kaguya-sama wa Kokurasetai",
+   "slug": "kaguya_sama_wa_kokurasetai",
+   "anime": {
+    "nodes": [
+     {
+      "id": 1386,
+      "slug": "kaguya_sama_wa_kokurasetai_tensai_tachi_no_renai_zunousen",
+      "year": 2019,
+      "season": "WINTER",
+      "format": "TV",
+      "title": {
+       "romaji": "Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen",
+       "english": "Kaguya-sama: Love is War",
+       "native": "かぐや様は告らせたい～天才たちの恋愛頭脳戦～"
+      },
+      "synonyms": [],
+      "images": {
+       "nodes": [
+        {
+         "facet": "LARGE_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/IS2dVXrMZcjekzLwa1aR6eHafiZ3FY6SxA0BG28r.png"
+        },
+        {
+         "facet": "SMALL_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/T8uKiwChsZZ0kbBG3qzuI6v0u1sYskTuXp7hQDRy.avif"
+        }
+       ]
+      },
+      "series": {
+       "nodes": [
+        {
+         "id": 223,
+         "name": "Kaguya-sama wa Kokurasetai",
+         "slug": "kaguya_sama_wa_kokurasetai"
+        }
+       ]
+      },
+      "animethemes": [
+       {
+        "id": 9311,
+        "type": "OP",
+        "sequence": null,
+        "slug": "OP1"
+       },
+       {
+        "id": 9312,
+        "type": "ED",
+        "sequence": 1,
+        "slug": "ED1"
+       },
+       {
+        "id": 9313,
+        "type": "ED",
+        "sequence": 2,
+        "slug": "ED2"
+       }
+      ]
+     },
+     {
+      "id": 1387,
+      "slug": "kaguya_sama_wa_kokurasetai_tensai_tachi_no_renai_zunousen_2020",
+      "year": 2020,
+      "season": "SPRING",
+      "format": "TV",
+      "title": {
+       "romaji": "Kaguya-sama wa Kokurasetai?: Tensai-tachi no Renai Zunousen",
+       "english": "Kaguya-sama: Love is War?",
+       "native": "かぐや様は告らせたい？～天才たちの恋愛頭脳戦～"
+      },
+      "synonyms": [
+       {
+        "text": "Kaguya-sama: Love is War Season 2"
+       }
+      ],
+      "images": {
+       "nodes": [
+        {
+         "facet": "LARGE_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/h0RLPV1DYQUmQ7dokdl8wcfIVXbHHs9cfTgWbRXz.jpg"
+        },
+        {
+         "facet": "SMALL_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/VekdiFC5gK0bHnxl0OEj8OfMyRmrQUBNkMmLcy0d.avif"
+        }
+       ]
+      },
+      "series": {
+       "nodes": [
+        {
+         "id": 223,
+         "name": "Kaguya-sama wa Kokurasetai",
+         "slug": "kaguya_sama_wa_kokurasetai"
+        }
+       ]
+      },
+      "animethemes": [
+       {
+        "id": 9702,
+        "type": "OP",
+        "sequence": null,
+        "slug": "OP1"
+       },
+       {
+        "id": 9703,
+        "type": "ED",
+        "sequence": null,
+        "slug": "ED1"
+       }
+      ]
+     },
+     {
+      "id": 3756,
+      "slug": "kaguya_sama_wa_kokurasetai_ultra_romantic",
+      "year": 2022,
+      "season": "SPRING",
+      "format": "TV",
+      "title": {
+       "romaji": "Kaguya-sama wa Kokurasetai: Ultra Romantic",
+       "english": "Kaguya-sama: Love is War -Ultra Romantic-",
+       "native": "かぐや様は告らせたい-ウルトラロマンティック-"
+      },
+      "synonyms": [
+       {
+        "text": "Kaguya-sama: Love Is War - Ultra Romantic"
+       },
+       {
+        "text": "Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen 3rd Season"
+       },
+       {
+        "text": "Kaguya-sama: Love is War Season 3rd Season"
+       }
+      ],
+      "images": {
+       "nodes": [
+        {
+         "facet": "LARGE_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/VH6tVcQe4UjmsOQWog6NyUTRhmgpGd4JyDqUnoVl.png"
+        },
+        {
+         "facet": "SMALL_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/rpsRzVwGVj7v7a8fSsid4L5HuI13Pj4Q1BKT2Eyy.avif"
+        }
+       ]
+      },
+      "series": {
+       "nodes": [
+        {
+         "id": 223,
+         "name": "Kaguya-sama wa Kokurasetai",
+         "slug": "kaguya_sama_wa_kokurasetai"
+        }
+       ]
+      },
+      "animethemes": [
+       {
+        "id": 11396,
+        "type": "OP",
+        "sequence": null,
+        "slug": "OP1"
+       },
+       {
+        "id": 11444,
+        "type": "ED",
+        "sequence": 1,
+        "slug": "ED1"
+       },
+       {
+        "id": 11495,
+        "type": "ED",
+        "sequence": 2,
+        "slug": "ED2"
+       }
+      ]
+     },
+     {
+      "id": 4184,
+      "slug": "kaguya_sama_wa_kokurasetai_first_kiss_wa_owaranai",
+      "year": 2022,
+      "season": "FALL",
+      "format": "TV",
+      "title": {
+       "romaji": "Kaguya-sama wa Kokurasetai: First Kiss wa Owaranai",
+       "english": "Kaguya-sama: Love is War -The First Kiss That Never Ends-",
+       "native": "かぐや様は告らせたい -ファーストキッスは終わらない-"
+      },
+      "synonyms": [
+       {
+        "text": "Kaguya-sama: Love is War - The First Kiss That Never Ends"
+       },
+       {
+        "text": "Kaguya-sama: Love is War Movie"
+       }
+      ],
+      "images": {
+       "nodes": [
+        {
+         "facet": "LARGE_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/UNO0a1sYG5xP6vSZR0tTSS4hNZbBshJyYX5q7wpA.jpg"
+        },
+        {
+         "facet": "SMALL_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/MEE9igJEa97sZhcxOc0So5ueyQPwIUyLmJD1bs2F.avif"
+        }
+       ]
+      },
+      "series": {
+       "nodes": [
+        {
+         "id": 223,
+         "name": "Kaguya-sama wa Kokurasetai",
+         "slug": "kaguya_sama_wa_kokurasetai"
+        }
+       ]
+      },
+      "animethemes": [
+       {
+        "id": 12561,
+        "type": "OP",
+        "sequence": null,
+        "slug": "OP1"
+       },
+       {
+        "id": 12562,
+        "type": "ED",
+        "sequence": null,
+        "slug": "ED1"
+       }
+      ]
+     },
+     {
+      "id": 4724,
+      "slug": "kaguyasama_wa_kokurasetai_otona_e_no_kaidan",
+      "year": 2025,
+      "season": "FALL",
+      "format": "SPECIAL",
+      "title": {
+       "romaji": "Kaguya-sama wa Kokurasetai: Otona e no Kaidan",
+       "english": "Kaguya-sama: Love Is War -Stairway to Adulthood-",
+       "native": "かぐや様は告らせたい 大人への階段"
+      },
+      "synonyms": [],
+      "images": {
+       "nodes": [
+        {
+         "facet": "SMALL_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/small-cover/WC2qEglUko0htk98oCFICmV1WZxElIU6enITJnGy.avif"
+        },
+        {
+         "facet": "LARGE_COVER",
+         "link": "https://pub-92474f7785774e91a790e086dfa6b2ef.r2.dev/anime/large-cover/0Uejig30e1ZGH8a00eZKOPsWgXxjdG1SoJgOV1pi.jpg"
+        }
+       ]
+      },
+      "series": {
+       "nodes": [
+        {
+         "id": 223,
+         "name": "Kaguya-sama wa Kokurasetai",
+         "slug": "kaguya_sama_wa_kokurasetai"
+        }
+       ]
+      },
+      "animethemes": [
+       {
+        "id": 14126,
+        "type": "OP",
+        "sequence": null,
+        "slug": "OP1"
+       },
+       {
+        "id": 14127,
+        "type": "ED",
+        "sequence": null,
+        "slug": "ED1"
+       },
+       {
+        "id": 14128,
+        "type": "IN",
+        "sequence": null,
+        "slug": "IN"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

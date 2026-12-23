@@ -71,7 +71,16 @@ public sealed class JsonResolutionCache : IResolutionCache, IDisposable
         _logger = logger;
 
         var pluginDir = Path.Combine(applicationPaths.PluginConfigurationsPath, "KometaThemes");
-        Directory.CreateDirectory(pluginDir);
+        try
+        {
+            Directory.CreateDirectory(pluginDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The cache still works in memory; every flush reports the same problem.
+            _logger.LogWarning(ex, "Could not create {Path}", pluginDir);
+        }
+
         _cachePath = Path.Combine(pluginDir, "resolution-cache-v3.json");
 
         // Older caches are dropped once. 1.x stored anime without song titles; 2.0 stored manual and
@@ -133,10 +142,10 @@ public sealed class JsonResolutionCache : IResolutionCache, IDisposable
             if (File.Exists(path))
             {
                 File.Delete(path);
-                _logger.LogInformation("Dropped the 1.x resolution cache {Path}", path);
+                _logger.LogInformation("Dropped the old resolution cache {Path}", path);
             }
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogDebug(ex, "Could not delete {Path}", path);
         }
@@ -177,9 +186,9 @@ public sealed class JsonResolutionCache : IResolutionCache, IDisposable
     }
 
     /// <inheritdoc />
-    public void SetText(string key, string value)
+    public void SetText(string key, string value, bool keep = false)
     {
-        _cache[key] = new CacheEntry { Text = value, IsNegative = false, Timestamp = DateTime.UtcNow };
+        _cache[key] = new CacheEntry { Text = value, IsNegative = false, Timestamp = DateTime.UtcNow, Keep = keep };
         Volatile.Write(ref _dirty, true);
         EnforceCap();
     }
@@ -190,6 +199,16 @@ public sealed class JsonResolutionCache : IResolutionCache, IDisposable
         if (_cache.TryRemove(key, out _))
         {
             Volatile.Write(ref _dirty, true);
+        }
+    }
+
+    /// <inheritdoc />
+    public void RemoveByPrefix(string prefix)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        foreach (var key in _cache.Keys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+        {
+            Remove(key);
         }
     }
 
@@ -419,7 +438,10 @@ public sealed class JsonResolutionCache : IResolutionCache, IDisposable
 
         public DateTime Timestamp { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Keep { get; set; }
+
         public bool IsExpired(TimeSpan positiveTtl, TimeSpan negativeTtl)
-            => DateTime.UtcNow - Timestamp >= (IsNegative ? negativeTtl : positiveTtl);
+            => !Keep && DateTime.UtcNow - Timestamp >= (IsNegative ? negativeTtl : positiveTtl);
     }
 }

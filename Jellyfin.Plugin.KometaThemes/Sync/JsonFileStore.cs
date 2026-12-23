@@ -56,14 +56,14 @@ public sealed class JsonFileStore<T> : IDisposable
             {
                 File.Move(_path, _path + ".corrupt", overwrite: true);
             }
-            catch (IOException moveEx)
+            catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
             {
                 _logger.LogWarning(moveEx, "Could not move {Path} aside", _path);
             }
 
             return new T();
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not read {Path}", _path);
             return new T();

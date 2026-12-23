@@ -1,5 +1,5 @@
 /*
- * KometaThemes 2.0 — the ♪ button on Jellyfin's item pages.
+ * KometaThemes 2.2 — the ♪ button on Jellyfin's item pages.
  *
  * Added to index.html by the File Transformation plugin. It shows only to administrators, only on
  * series, seasons and movies that KometaThemes manages, and opens a small panel in place with the
@@ -104,7 +104,8 @@
             none.style.cssText = 'margin:0 0 12px;' + muted;
             panel.appendChild(none);
         } else {
-            var present = folder.themes.filter(function (t) { return t.audio.file || t.video.file; });
+            // A song or video of the owner's own counts: Jellyfin plays it like the others.
+            var present = folder.themes.filter(function (t) { return t.audio.file || t.video.file || t.audio.covered || t.video.covered; });
             if (folder.match.state === 'inherit' && !present.length) {
                 var inherit = el('p', null, 'This season plays the series themes.');
                 inherit.style.cssText = 'margin:0 0 12px;' + muted;
@@ -112,7 +113,11 @@
             } else if (!present.length) {
                 var empty = el('p', null, folder.match.state === 'notFound'
                     ? 'Not found on animethemes.moe yet. Open the anime page to pick the entry.'
-                    : 'No theme files yet. They are added at the next check.');
+                    : folder.match.state === 'unavailable'
+                        ? 'animethemes.moe is not answering. Nothing was changed; the next check tries again.'
+                        : detail.summary && detail.summary.status === 'excluded'
+                            ? 'This anime is excluded, so KometaThemes leaves it alone.'
+                            : 'No theme files yet. They are added at the next check.');
                 empty.style.cssText = 'margin:0 0 12px;' + muted;
                 panel.appendChild(empty);
             } else {
@@ -147,12 +152,16 @@
         check.type = 'button';
         check.style.cssText = 'margin:0;padding:.5em 1em';
         check.addEventListener('click', function () {
-            check.disabled = true;
+            // Marked as busy, not disabled: a disabled button would lose the keyboard focus.
+            if (check.getAttribute('aria-busy') === 'true') return;
+            check.setAttribute('aria-busy', 'true');
             check.textContent = 'Checking…';
             call('POST', 'Items/' + encodeURIComponent(detail.id) + '/Check').then(function (updated) {
+                if (!panel.isConnected) return;
                 render(panel, updated, itemId);
+                panel.focus();
             }).catch(function (error) {
-                check.disabled = false;
+                check.removeAttribute('aria-busy');
                 check.textContent = 'Check again';
                 showError(panel, error.message);
             });
@@ -163,9 +172,11 @@
     }
 
     function showError(panel, message) {
+        var old = panel.querySelector('[role="alert"]');
+        if (old) old.remove();
         var p = el('p', null, message);
         p.setAttribute('role', 'alert');
-        p.style.cssText = 'margin:8px 0 0;color:var(--jf-palette-error-light, #d15353)';
+        p.style.cssText = 'margin:8px 0 0;color:color-mix(in srgb, var(--jf-palette-error-main, #d15353) 62%, var(--jf-palette-text-primary, #fff))';
         panel.appendChild(p);
     }
 
@@ -201,7 +212,7 @@
         call('GET', 'Items/' + encodeURIComponent(itemId)).then(function (detail) {
             render(panel, detail, itemId);
         }).catch(function (error) {
-            panel.removeChild(loading);
+            loading.remove();
             showError(panel, error.message);
         });
     }
@@ -231,13 +242,15 @@
         if (!container) return;
         var existing = container.querySelector('.' + BUTTON_CLASS);
         if (existing) existing.hidden = true;
+        // Jellyfin reuses the page: an answer for the item shown before must not bring its button back.
+        container.dataset.kometathemesItem = itemId || '';
         if (!itemId) return;
 
         isAdmin().then(function (admin) {
             if (!admin) return null;
             return call('GET', 'Items/' + encodeURIComponent(itemId) + '/Summary');
         }).then(function (answer) {
-            if (!answer || !answer.managed) return;
+            if (!answer || !answer.managed || container.dataset.kometathemesItem !== itemId) return;
             var button = container.querySelector('.' + BUTTON_CLASS) || makeButton();
             button.dataset.itemId = itemId;
             button.hidden = false;

@@ -30,6 +30,8 @@ namespace Jellyfin.Plugin.KometaThemes.Library;
 /// <param name="Detail">Explanation for problems.</param>
 /// <param name="Manual">Whether the owner chose the match.</param>
 /// <param name="CheckedUtc">When it was last brought up to date.</param>
+/// <param name="Files">Theme files KometaThemes keeps for it.</param>
+/// <param name="Bytes">Their size.</param>
 public sealed record ItemSummary(
     Guid Id,
     string Name,
@@ -42,7 +44,9 @@ public sealed record ItemSummary(
     string Status,
     string? Detail,
     bool Manual,
-    DateTime? CheckedUtc);
+    DateTime? CheckedUtc,
+    int Files,
+    long Bytes);
 
 /// <summary>
 /// Summary of every managed item, computed from the state files and kept for a minute.
@@ -147,24 +151,26 @@ public sealed class LibraryIndex : IDisposable
         ArgumentNullException.ThrowIfNull(config);
 
         var folder = item.IsFolder ? item.Path : item.ContainingFolderPath;
-        var states = new List<(bool Season, FolderState State)>();
+        var states = new List<(string Folder, bool Season, FolderState State)>();
         if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
         {
-            states.Add((false, await _store.LoadAsync(folder, cancellationToken).ConfigureAwait(false)));
+            states.Add((folder, false, await _store.PeekAsync(folder, cancellationToken).ConfigureAwait(false)));
             if (item.IsFolder)
             {
                 foreach (var sub in SafeSubfolders(folder))
                 {
                     if (File.Exists(FolderStateStore.PathOf(sub)))
                     {
-                        states.Add((true, await _store.LoadAsync(sub, cancellationToken).ConfigureAwait(false)));
+                        states.Add((sub, true, await _store.PeekAsync(sub, cancellationToken).ConfigureAwait(false)));
                     }
                 }
             }
         }
 
         // Movies sharing a folder: only count the records of this movie.
-        var records = states.SelectMany(s => s.State.Records.Where(r => r.ItemId == Guid.Empty || r.ItemId == item.Id || s.Season)).ToList();
+        var owned = states.SelectMany(s => s.State.Records.Where(r => r.ItemId == Guid.Empty || r.ItemId == item.Id || s.Season).Select(r => (s.Folder, Record: r))).ToList();
+        var records = owned.Select(o => o.Record).ToList();
+        var sizes = owned.Select(o => SizeOf(Path.Combine(o.Folder, o.Record.EffectiveDirectory, o.Record.FileName))).OfType<long>().ToList();
         var openings = records.Where(r => r.Type == ThemeType.OP).Select(r => (r.AnimeId, r.ThemeId)).Distinct().Count();
         var endings = records.Where(r => r.Type == ThemeType.ED).Select(r => (r.AnimeId, r.ThemeId)).Distinct().Count();
         var seasonsWithThemes = states.Count(s => s.Season && s.State.Records.Count > 0);
@@ -216,11 +222,26 @@ public sealed class LibraryIndex : IDisposable
             status,
             detail,
             config.FindBinding(item.Id) != null,
-            checkedUtc);
+            checkedUtc,
+            sizes.Count,
+            sizes.Sum());
     }
 
     /// <inheritdoc />
     public void Dispose() => _rebuild.Dispose();
+
+    private static long? SizeOf(string path)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? file.Length : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
 
     private static List<string> SafeSubfolders(string folder)
     {

@@ -30,7 +30,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public const int MaxPersistedListEntries = 2000;
 
     /// <summary>Release whose "what's new" note is shown on the page, until it is dismissed.</summary>
-    public const string WhatsNewRelease = "2.1";
+    public const string WhatsNewRelease = "2.2";
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PluginConfiguration"/> class.
@@ -150,7 +150,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <param name="itemId">Item ID.</param>
     /// <returns>The entry, or null.</returns>
     public SkippedItemEntry? FindSkipped(Guid itemId)
-        => SkippedItems.LastOrDefault(entry => IdEquals(entry.ItemId, itemId));
+        => Plugin.ReadConfigurationLists(() => SkippedItems.LastOrDefault(entry => IdEquals(entry.ItemId, itemId)));
 
     /// <summary>
     /// Finds the match the owner set for an item.
@@ -158,14 +158,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <param name="itemId">Item ID.</param>
     /// <returns>The entry, or null.</returns>
     public ManualBindingEntry? FindBinding(Guid itemId)
-        => ManualBindings.LastOrDefault(entry => IdEquals(entry.ItemId, itemId));
+        => Plugin.ReadConfigurationLists(() => ManualBindings.LastOrDefault(entry => IdEquals(entry.ItemId, itemId)));
 
     /// <summary>
     /// Gets the excluded item IDs.
     /// </summary>
     /// <returns>A set of IDs.</returns>
     public HashSet<Guid> GetSkippedIds()
-        => SkippedItems.Select(entry => Guid.TryParse(entry.ItemId, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).ToHashSet();
+        => Plugin.ReadConfigurationLists(() => SkippedItems.Select(entry => Guid.TryParse(entry.ItemId, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).ToHashSet());
 
     /// <summary>
     /// Clamps every value to its documented range.

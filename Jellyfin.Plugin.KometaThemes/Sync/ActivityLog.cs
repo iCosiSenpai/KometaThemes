@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Serialization;
@@ -74,14 +75,18 @@ public sealed class ActivityLog : IDisposable
     {
         ArgumentNullException.ThrowIfNull(paths);
         _file = new JsonFileStore<List<ActivityEntry>>(Path.Combine(paths.PluginConfigurationsPath, "KometaThemes", "activity.json"), logger);
-        foreach (var entry in _file.Load().OrderByDescending(e => e.TimeUtc).Take(Capacity))
+        foreach (var entry in _file.Load().OrderByDescending(e => e.TimeUtc))
         {
-            _entries.AddLast(entry);
+            if (_entries.Count < Capacity && (_entries.Last == null || !SaysTheSame(_entries.Last.Value, entry)))
+            {
+                _entries.AddLast(entry);
+            }
         }
     }
 
     /// <summary>
-    /// Adds an entry.
+    /// Adds an entry. When the newest one says the same, its time is updated instead: two months of
+    /// checks that found nothing new are one line, not a hundred and twenty.
     /// </summary>
     /// <param name="kind">What happened.</param>
     /// <param name="itemId">The item, if any.</param>
@@ -91,7 +96,13 @@ public sealed class ActivityLog : IDisposable
     {
         lock (_gate)
         {
-            _entries.AddFirst(new ActivityEntry(DateTime.UtcNow, kind, itemId, itemName, message));
+            var entry = new ActivityEntry(DateTime.UtcNow, kind, itemId, itemName, message);
+            if (_entries.First != null && SaysTheSame(_entries.First.Value, entry))
+            {
+                _entries.RemoveFirst();
+            }
+
+            _entries.AddFirst(entry);
             while (_entries.Count > Capacity)
             {
                 _entries.RemoveLast();
@@ -115,8 +126,19 @@ public sealed class ActivityLog : IDisposable
         }
     }
 
+    /// <summary>
+    /// Words a number of files for a message.
+    /// </summary>
+    /// <param name="count">How many files.</param>
+    /// <returns>"1 file" or "3 files".</returns>
+    internal static string Files(int count)
+        => count == 1 ? "1 file" : string.Create(CultureInfo.InvariantCulture, $"{count} files");
+
     /// <inheritdoc />
     public void Dispose() => _file.Dispose();
+
+    private static bool SaysTheSame(ActivityEntry a, ActivityEntry b)
+        => a.Kind == b.Kind && a.ItemId == b.ItemId && string.Equals(a.Message, b.Message, StringComparison.Ordinal);
 
     private List<ActivityEntry> Snapshot()
     {

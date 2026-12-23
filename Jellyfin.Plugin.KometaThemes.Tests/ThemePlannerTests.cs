@@ -90,9 +90,52 @@ public class ThemePlannerTests
 
         var desired = ThemePlanner.Desired(opening, opening, Choices, state, 50, 40, foreign);
 
-        Assert.Equal(["OP1 - First (2).mp3", "ED1 - Ending.mp3"], desired.Where(d => d.Media == MediaType.Audio).Select(d => d.FileName));
+        // The owner's own "OP1 - First.mp3" is already that song: no second copy next to it.
+        Assert.Equal(["ED1 - Ending.mp3"], desired.Where(d => d.Media == MediaType.Audio).Select(d => d.FileName));
         Assert.True(desired.Single(d => d.Choice.Theme.Id == 2).Kept);
         Assert.DoesNotContain(desired, d => d.Media == MediaType.Video);
+    }
+
+    [Fact]
+    public void Desired_StillAddsAThemeAskedForByHand_NextToAForeignFile()
+    {
+        var state = new FolderState();
+        state.SetOverride(1, MediaType.Audio, true);
+        var opening = Choices.Where(c => c.Theme.Id == 1).ToList();
+        var foreign = new Dictionary<string, HashSet<string>> { ["theme-music"] = new(StringComparer.OrdinalIgnoreCase) { "op1 - first.mp3" } };
+
+        var desired = ThemePlanner.Desired(opening, [], Choices, state, 50, 50, foreign);
+
+        Assert.Equal("OP1 - First (2).mp3", Assert.Single(desired).FileName);
+    }
+
+    [Fact]
+    public void AFileOfARefusedVersion_GivesWay_UnlessKeptByHand()
+    {
+        var record = Record(1, "OP1 - First.mp3");
+        var plan = ThemePlanner.Build([record], [Want(1, MediaType.Audio, "OP1 - First.mp3")], (_, _) => true, (_, _) => true);
+        Assert.Same(record, Assert.Single(plan.Download).Replaces);
+
+        var kept = ThemePlanner.Build([record], [Want(1, MediaType.Audio, "OP1 - First.mp3", kept: true)], (_, _) => true, (_, _) => true);
+        Assert.True(kept.IsEmpty);
+    }
+
+    [Fact]
+    public async Task FolderStateStore_AnUnreadableFileIsAnError_ButOnlyForWriters()
+    {
+        using var temp = TestSupport.TempFolder();
+        var store = new FolderStateStore(Microsoft.Extensions.Logging.Abstractions.NullLogger<FolderStateStore>.Instance);
+        var path = temp.File(FolderStateStore.FileName, "[]");
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            // Read as empty, the next write would have replaced the record of the files we own.
+            await Assert.ThrowsAnyAsync<IOException>(() => store.LoadAsync(temp.Path, CancellationToken.None));
+            Assert.Empty((await store.PeekAsync(temp.Path, CancellationToken.None)).Records);
+        }
+
+        File.WriteAllText(path, "{ damaged");
+        Assert.Empty((await store.PeekAsync(temp.Path, CancellationToken.None)).Records);
+        Assert.True(File.Exists(path));
     }
 
     [Fact]

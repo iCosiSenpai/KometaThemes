@@ -98,6 +98,52 @@ public class StoreTests
         Assert.Equal("first", Assert.Single(log.Latest(10, id)).Message);
     }
 
+    [Fact]
+    public void Activity_RepeatsUpdateTheLine_InsteadOfFillingTheList()
+    {
+        using var temp = TestSupport.TempFolder();
+        temp.File(
+            "KometaThemes/activity.json",
+            """[{"timeUtc":"2026-12-02T00:00:00Z","kind":"Checked","message":"same"},{"timeUtc":"2026-12-01T12:00:00Z","kind":"Checked","message":"same"},{"timeUtc":"2026-12-01T00:00:00Z","kind":"Checked","message":"other"}]""");
+        using var log = new ActivityLog(TestSupport.Paths(temp.Path), NullLogger<ActivityLog>.Instance);
+        Assert.Equal(["same", "other"], log.Latest(10).Select(e => e.Message));
+
+        log.Add(ActivityKind.Checked, null, null, "same");
+        Assert.Equal(["same", "other"], log.Latest(10).Select(e => e.Message));
+        Assert.True(log.Latest(1)[0].TimeUtc > new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc));
+
+        log.Add(ActivityKind.Checked, Guid.NewGuid(), "A", "same");
+        Assert.Equal(3, log.Latest(10).Count);
+    }
+
+    [Fact]
+    public void Cache_KeepsWhatIsMarkedSo_PastItsDate()
+    {
+        using var temp = TestSupport.TempFolder();
+        temp.File(
+            "KometaThemes/resolution-cache-v3.json",
+            """{"old":{"Text":"a","Timestamp":"2020-01-01T00:00:00Z"},"kept":{"Text":"b","Timestamp":"2020-01-01T00:00:00Z","Keep":true}}""");
+        using var cache = new JsonResolutionCache(TestSupport.Paths(temp.Path), NullLogger<JsonResolutionCache>.Instance);
+
+        Assert.False(cache.TryGetText("old", out _));
+        Assert.True(cache.TryGetText("kept", out var kept));
+        Assert.Equal("b", kept);
+    }
+
+    [Fact]
+    public void Cache_ForgetsByPrefix()
+    {
+        using var temp = TestSupport.TempFolder();
+        using var cache = new JsonResolutionCache(TestSupport.Paths(temp.Path), NullLogger<JsonResolutionCache>.Instance);
+        cache.SetNegative("title:a");
+        cache.SetNegative("AniList:1");
+
+        cache.RemoveByPrefix("title:");
+
+        Assert.False(cache.TryGet("title:a", out _));
+        Assert.True(cache.TryGet("AniList:1", out _));
+    }
+
     [Theory]
     [InlineData("<html><body><div></div></body></html>", true)]
     [InlineData("<html><body></body></html><script id=\"kometathemes-item-button\"></script>", false)]

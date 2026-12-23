@@ -31,7 +31,9 @@
 <div class="appbar">Dashboard</div>
 <div class="mainAnimatedPages"></div>
 <script type="module">
-  const params = Object.fromEntries(new URLSearchParams(location.search));
+  // Jellyfin keeps the page and its parameters after the hash; the tests may use either.
+  const hash = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?') + 1) : '';
+  const params = Object.fromEntries([...new URLSearchParams(location.search), ...new URLSearchParams(hash)]);
   if (params.theme === 'light') document.documentElement.dataset.theme = 'light';
 
   window.ApiClient = {
@@ -53,7 +55,8 @@
   document.querySelector('.mainAnimatedPages').appendChild(view);
   const name = view.getAttribute('data-controller').replace('__plugin/', '');
   const module = await import('/web/configurationpage?name=' + name);
-  const pageParams = params.item ? { name: 'KometaThemes', item: params.item } : { name: 'KometaThemes' };
+  const pageParams = { name: 'KometaThemes' };
+  for (const key of ['item', 'tab']) if (params[key]) pageParams[key] = params[key];
   new module.default(view, pageParams);
   view.dispatchEvent(new CustomEvent('viewshow', { detail: { params: pageParams }, bubbles: true }));
   window.__ktReady = true;

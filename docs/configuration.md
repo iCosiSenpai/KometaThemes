@@ -58,6 +58,9 @@ The full check follows **Dashboard → Scheduled tasks → Check anime themes** 
 | Reuse matches for [`PositiveCacheTtlDays`] | 7 days | 1–365 |
 | Remember misses for [`NegativeCacheTtlHours`] | 24 hours | 1–720 |
 
+Changing the order of the IDs, title matching or its confidence makes the next check look up the anime
+without a match again.
+
 AniList is queried at most 25 times a minute, and only when animethemes.moe alone leaves a season
 open. When AniList refuses requests, it is left alone for an hour.
 

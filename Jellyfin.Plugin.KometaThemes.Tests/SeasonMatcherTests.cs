@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Jellyfin.Plugin.KometaThemes.Library;
 using Jellyfin.Plugin.KometaThemes.Resolving;
 
 namespace Jellyfin.Plugin.KometaThemes.Tests;
@@ -54,6 +55,67 @@ public class SeasonMatcherTests
     [InlineData("Fruits Basket 1st Season")]
     public void RealLibrary_TheFirstSeasonIsTheSeriesOwnEntry(string series)
         => Assert.Equal([Library[series].Root], Match(series, 1).EntryIds);
+
+    private static readonly FranchiseEntry[] Bleach =
+    [
+        new(318, "BLEACH", 2004, 10, "TV", 366, true, false),
+        new(3921, "BLEACH: Sennen Kessen-hen", 2022, 10, "TV", 13, true, true),
+        new(4114, "BLEACH: Sennen Kessen-hen - Ketsubetsu-tan", 2023, 7, "TV", 13, true, true),
+        new(4416, "BLEACH: Sennen Kessen-hen - Soukoku-tan", 2024, 10, "TV", 14, true, true),
+        new(4923, "BLEACH: Sennen Kessen-hen - Kashin-tan", 2026, 7, "TV", 10, true, true),
+    ];
+
+    [Fact]
+    public void Bleach_TheLastSeasonIsFourParts()
+    {
+        // TheTVDB cuts the 2004 entry into sixteen seasons, and files the whole final arc as season 17.
+        int[] counts = [20, 21, 22, 28, 18, 22, 20, 16, 22, 16, 7, 17, 36, 51, 26, 24];
+        (int Year, int Month)[] starts = [(2004, 10), (2005, 3), (2005, 7), (2006, 1), (2006, 7), (2006, 12), (2007, 4), (2007, 10), (2008, 1), (2008, 6), (2008, 10), (2008, 12), (2009, 4), (2010, 1), (2011, 1), (2011, 7)];
+        var seasons = counts.Select((c, i) => new LibrarySeason(i + 1, starts[i].Year, starts[i].Month, c)).Append(new LibrarySeason(17, 2022, 10, 50)).ToList();
+
+        var matches = SeasonMatcher.Align(seasons, Bleach, 318);
+
+        Assert.All(matches.Take(16), m => Assert.Equal([318], m.EntryIds));
+        Assert.Equal(new EpisodeWindow(343, 366), matches[15].Window);
+        Assert.Equal([3921, 4114, 4416, 4923], matches[16].EntryIds);
+        Assert.Null(matches[16].Window);
+
+        // Still airing: the parts out so far.
+        Assert.Equal([3921, 4114], SeasonMatcher.Align([new(17, 2022, 10, 26)], Bleach, 318)[0].EntryIds);
+    }
+
+    [Fact]
+    public void AnEmptyFirstSeason_DoesNotTurnALaterOneIntoTheFirstEpisodes()
+    {
+        // Found in a real library: season 1 without files, and season 17 dated 2005 by a misnamed one.
+        var matches = SeasonMatcher.Align([new(1, 2004, 10, 0), new(17, 2005, 7, 50)], Bleach, 318);
+        Assert.Empty(matches[1].EntryIds);
+
+        // The same library once the misnamed file no longer sets the date.
+        DateTime? Day(int year, int month) => new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, [(1, Day(2005, 7)), (17, Day(2023, 7)), (17, Day(2022, 10)), (17, null)]));
+        Assert.Equal(Day(2005, 7), ItemTargetFinder.FirstAired(17, [(1, Day(2005, 7)), (null, null)]));
+        Assert.Null(ItemTargetFinder.FirstAired(17, []));
+    }
+
+    [Fact]
+    public void TwoSeasonsSharingALaterEntry_EachKeepTheirOwnEpisodes()
+    {
+        // The second entry has 24 episodes, which the library files as seasons 2 and 3.
+        FranchiseEntry[] entries =
+        [
+            new(1, "Show", 2018, 1, "TV", 12, true, false),
+            new(2, "Show 2nd Season", 2020, 1, "TV", 24, true, true),
+        ];
+        LibrarySeason[] seasons = [new(1, 2018, 1, 12), new(2, 2020, 1, 12), new(3, 2020, 4, 12)];
+
+        var matches = SeasonMatcher.Align(seasons, entries, 1);
+
+        Assert.Equal([2], matches[1].EntryIds);
+        Assert.Equal(new EpisodeWindow(1, 12), matches[1].Window);
+        Assert.Equal([2], matches[2].EntryIds);
+        Assert.Equal(new EpisodeWindow(13, 24), matches[2].Window);
+    }
 
     [Fact]
     public void DanMachi_TheSpinOffIsNotTheSecondSeason()

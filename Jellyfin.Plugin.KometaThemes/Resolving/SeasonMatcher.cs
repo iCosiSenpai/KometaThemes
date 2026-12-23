@@ -65,7 +65,10 @@ public static partial class SeasonMatcher
     /// <summary>Lowest score a pairing needs.</summary>
     internal const int Required = 4;
 
-    private const int MaxMergedEntries = 3;
+    // Bleach's Thousand-Year Blood War is one season in four parts, up to 21 months apart.
+    private const int MaxMergedEntries = 4;
+    private const int MaxPause = 15;
+    private const int MaxPauseBetweenNamedParts = 30;
     private const int Veto = int.MinValue / 4;
 
     private static readonly string[] SeasonFormats = ["TV", "TV Short", "ONA"];
@@ -109,7 +112,17 @@ public static partial class SeasonMatcher
                 continue;
             }
 
-            results.Add(new SeasonMatch(season.Number, step.Entries.Select(e => e.Id).ToList(), step.Window, step.Reason));
+            // When the next season goes on with the same entry, this one holds its first episodes only.
+            // The series' own entry is cut to size by the season resolver, for the series folder too.
+            var shared = step.Window == null
+                && step.Entries.Count == 1
+                && step.Entries[0].Id != rootId
+                && season.EpisodeCount > 0
+                && i + 1 < plan.Length
+                && plan[i + 1] is { Window: not null } next
+                && next.Entries[0].Id == step.Entries[0].Id;
+            var window = shared ? new EpisodeWindow(1, season.EpisodeCount) : step.Window;
+            results.Add(new SeasonMatch(season.Number, step.Entries.Select(e => e.Id).ToList(), window, step.Reason));
         }
 
         return results;
@@ -212,7 +225,7 @@ public static partial class SeasonMatcher
                         continue;
                     }
 
-                    if (MonthsApart(_entries[run[^1]], part) is > 15)
+                    if (MonthsApart(_entries[run[^1]], part) > (IsPartOf(_entries[start], part) ? MaxPauseBetweenNamedParts : MaxPause))
                     {
                         break;
                     }
@@ -334,6 +347,7 @@ public static partial class SeasonMatcher
 
             // Episodes: fewer in the library than aired is normal (a season still being collected);
             // more is not. Counts read from theme lists are a lower bound: the last episode often has no ending.
+            var counted = false;
             if (season.EpisodeCount > 0 && run.All(e => e.Episodes is > 0))
             {
                 var aired = run.Sum(e => e.Episodes!.Value);
@@ -348,6 +362,7 @@ public static partial class SeasonMatcher
 
                     if (Math.Abs(aired - have) <= 1)
                     {
+                        counted = true;
                         score += 3;
                         reasons.Add(Episodes(aired));
                     }
@@ -417,7 +432,9 @@ public static partial class SeasonMatcher
                 reasons.Add("next in the franchise");
             }
 
-            score -= run.Count - 1;
+            // Each part joined to a season makes it less likely, unless the parts are named after the first
+            // one and together have exactly the episodes of the season.
+            score -= counted && run.Skip(1).All(e => IsPartOf(first, e)) ? Math.Min(1, run.Count - 1) : run.Count - 1;
             if (run.Count > 1)
             {
                 reasons.Add(string.Create(CultureInfo.InvariantCulture, $"{run.Count} parts in one season"));
@@ -432,7 +449,8 @@ public static partial class SeasonMatcher
         /// </summary>
         private Step? Continue(LibrarySeason season, FranchiseEntry entry, int used)
         {
-            if (season.EpisodeCount == 0 || entry.Episodes is not { } aired || !IsSeasonFormat(entry.Format))
+            // Without the episodes of the season before, there is no telling where this one starts.
+            if (used == 0 || season.EpisodeCount == 0 || entry.Episodes is not { } aired || !IsSeasonFormat(entry.Format))
             {
                 return null;
             }
@@ -488,6 +506,10 @@ public static partial class SeasonMatcher
 
             return space <= 0 ? name : name[space..];
         }
+
+        /// <summary>"Show 2: The Second Part" continues "Show 2"; every season of a show continues its first entry, so that one says nothing.</summary>
+        private bool IsPartOf(FranchiseEntry first, FranchiseEntry part)
+            => first.Id != _rootId && first.Name.Length > 0 && part.Name.StartsWith(first.Name, StringComparison.OrdinalIgnoreCase);
 
         private bool IsSideStory(FranchiseEntry entry)
             => SideStoryRegex().IsMatch(AfterCommonPrefix(entry.Name, _rootName));

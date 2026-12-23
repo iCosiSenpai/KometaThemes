@@ -1,5 +1,5 @@
 /*
- * KometaThemes 2.0 — page controller.
+ * KometaThemes 2.2 — page controller.
  *
  * Jellyfin loads this file as an ES module through data-controller="__plugin/KometaThemesJs" and
  * constructs the default export with the page element and the URL parameters. Everything the page
@@ -7,9 +7,10 @@
  * from the library, and are never parsed as HTML.
  */
 
-const VERSION = '2.1.0.0';
+const VERSION = '2.2.0.0';
 const PAGE = 'KometaThemes';
 const LIBRARY_PAGE_SIZE = 100;
+const SECTIONS = [['library', 'Library'], ['activity', 'Activity'], ['settings', 'Settings']];
 
 /* ------------------------------------------------------------------ icons */
 
@@ -80,7 +81,24 @@ function clear(node) {
 }
 
 function plural(count, one, many) {
-    return `${count} ${count === 1 ? one : many}`;
+    return `${count.toLocaleString('en')} ${count === 1 ? one : many}`;
+}
+
+/* Runs a change that rebuilds part of the page, and gives the keyboard focus back to the control with
+   the same data-focus key. Without it, every rebuild sends keyboard and screen reader users to the top. */
+function keepFocus(container, change, fallback) {
+    const active = document.activeElement;
+    const had = active && active !== document.body && container.contains(active);
+    const holder = had ? active.closest('[data-focus]') : null;
+    const key = holder ? holder.dataset.focus : null;
+    change();
+    if (!had || (active.isConnected && container.contains(active))) return;
+    const again = key ? [...container.querySelectorAll('[data-focus]')].find((node) => node.dataset.focus === key && !node.disabled) : null;
+    const target = again || (fallback && fallback());
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    // The caret of a rebuilt search box goes back where it was.
+    if (again && active.type === 'search') target.setSelectionRange(active.selectionStart, active.selectionEnd);
 }
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
@@ -207,32 +225,36 @@ class KometaPage {
         this.root = view.querySelector('#ktRoot');
         this.state = {
             tab: 'library',
-            itemId: params && params.item ? params.item : null,
+            itemId: null,
+            from: 'library',
             filter: 'all',
             query: '',
             shown: LIBRARY_PAGE_SIZE,
+            scroll: 0,
             overview: null,
             library: null,
             detail: null,
             folderIndex: 0,
             settings: null,
             savedSettings: null,
-            activity: null,
+            activityFilter: 'all',
             setupStep: 0,
             setupDraft: null
         };
+        this.applyParams(params);
         this.preview = new Preview((key, stopped, error) => this.onPreview(key, stopped, error));
         this.timer = null;
         this.alive = true;
+        this.visible = false;
+        // Replaced whenever the panel shows something else: an answer that arrives late is dropped.
+        this.shownFor = {};
+        // Buttons waiting for a second press, with what puts them back.
+        this.armed = new WeakMap();
 
         this.status = h('p', { class: 'kt-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
 
         view.addEventListener('viewshow', (event) => {
-            const item = event.detail && event.detail.params && event.detail.params.item;
-            if (item) {
-                this.state.itemId = item;
-                this.state.tab = 'library';
-            }
+            this.applyParams(event.detail && event.detail.params);
             this.start();
         });
         view.addEventListener('viewbeforehide', () => this.pause());
@@ -241,8 +263,39 @@ class KometaPage {
 
     /* ---------- lifecycle ---------- */
 
+    applyParams(params) {
+        if (!params) return;
+        if (params.item) {
+            if (params.item !== this.state.itemId) {
+                this.state.detail = null;
+                this.state.folderIndex = 0;
+            }
+            this.state.itemId = params.item;
+            this.state.tab = 'library';
+        } else if (SECTIONS.some(([id]) => id === params.tab)) {
+            this.state.itemId = null;
+            this.state.tab = params.tab;
+        }
+    }
+
+    /* The open anime or section goes in the address, so a reload or Jellyfin's Back button return to it. */
+    syncUrl() {
+        const hash = window.location.hash;
+        const at = hash.indexOf('?');
+        if (at < 0) return;
+        const params = new URLSearchParams(hash.slice(at + 1));
+        if (params.get('name') !== PAGE) return;
+        params.delete('item');
+        params.delete('tab');
+        if (this.state.itemId) params.set('item', this.state.itemId);
+        else if (this.state.tab !== 'library') params.set('tab', this.state.tab);
+        const next = `${hash.slice(0, at)}?${params}`;
+        if (next !== hash) window.history.replaceState(window.history.state, '', next);
+    }
+
     async start() {
         this.alive = true;
+        this.visible = true;
         try {
             await this.loadOverview();
             this.root.removeAttribute('aria-busy');
@@ -253,6 +306,8 @@ class KometaPage {
     }
 
     pause() {
+        this.visible = false;
+        this.closeDialogs();
         this.preview.stop();
         clearTimeout(this.timer);
         this.timer = null;
@@ -270,27 +325,30 @@ class KometaPage {
 
     schedulePoll() {
         clearTimeout(this.timer);
-        if (!this.alive) return;
+        if (!this.alive || !this.visible) return;
         const running = this.state.overview && this.state.overview.sync && this.state.overview.sync.running;
-        this.timer = setTimeout(() => this.poll(running), running ? 2000 : 30000);
+        this.timer = setTimeout(() => this.poll(), running ? 2000 : 30000);
     }
 
-    async poll(wasRunning) {
-        if (!this.alive || document.hidden) {
+    async poll() {
+        if (!this.alive || !this.visible) return;
+        if (document.hidden) {
             this.schedulePoll();
             return;
         }
         try {
+            const before = this.state.overview.sync;
             const sync = await api('GET', 'Check');
-            const finished = wasRunning && !sync.running;
+            // Also a check that started and ended between two polls, or one started by Jellyfin's schedule.
+            const finished = !sync.running && (before.running || sync.finishedUtc !== before.finishedUtc);
             this.state.overview.sync = sync;
             if (finished) {
-                this.say(sync.message || 'The check finished.');
-                await this.loadOverview();
-                this.state.library = null;
-                if (this.state.tab === 'library' && !this.state.itemId) await this.ensureLibrary();
-                this.render();
+                await this.afterCheck(sync);
                 return;
+            }
+            if (this.state.overview.source.state === 'down' && !sync.running) {
+                this.state.overview = await api('GET', 'State');
+                this.renderBanner();
             }
             this.renderHeader();
         } catch {
@@ -299,33 +357,71 @@ class KometaPage {
         this.schedulePoll();
     }
 
+    /* Shows what a finished check changed, without taking away what the reader is doing: unsaved settings,
+       an open dialog, a playing preview and the place in the list all stay. */
+    async afterCheck(sync) {
+        if (sync.outcome === 'failed') this.fail(new Error(sync.message || 'The check could not finish.'));
+        else this.say(sync.message || 'The check finished.');
+        await this.loadOverview();
+        if (this.state.overview.setupRequired || !this.panel) {
+            this.render();
+            return;
+        }
+        this.renderHeader();
+        this.renderBanner();
+        this.updateTabs();
+        this.state.library = null;
+        if (this.state.tab === 'activity') {
+            this.renderPanel();
+        } else if (this.state.tab === 'library' && this.state.itemId) {
+            const id = this.state.itemId;
+            const busy = this.root.querySelector('dialog[open]') || this.preview.key;
+            const detail = await api('GET', `Items/${id}`).catch(() => null);
+            if (detail && !busy && this.state.itemId === id && this.state.detail) this.showDetail(detail);
+        } else if (this.state.tab === 'library') {
+            await this.ensureLibrary().catch(() => {});
+            if (this.state.library && this.state.tab === 'library' && !this.state.itemId) keepFocus(this.panel, () => this.renderPanel());
+        }
+    }
+
     /* ---------- feedback ---------- */
 
     say(message) {
+        this.announce(message);
+        this.toast(message, false);
+    }
+
+    announce(message) {
         this.status.textContent = '';
         setTimeout(() => {
             this.status.textContent = message;
         }, 50);
-        this.toast(message);
     }
 
-    toast(message) {
-        const page = this.view;
-        const old = page.querySelector('.kt-toast');
+    /* A problem stays until it is closed, and is announced on its own. Inside an open dialog it goes in
+       the dialog: everything behind one is covered and unreachable. */
+    toast(message, isError) {
+        const old = this.view.querySelector('.kt-toast');
         if (old) old.remove();
-        const toast = h('div', { class: 'kt-toast', 'aria-hidden': 'true', text: message });
-        page.appendChild(toast);
-        setTimeout(() => toast.remove(), 4500);
+        const toast = h('div', { class: `kt-toast${isError ? ' kt-toast--error' : ''}`, role: isError ? 'alert' : null, 'aria-hidden': isError ? null : 'true' },
+            isError ? icon('warning') : null,
+            h('span', { text: message }),
+            isError ? h('button', { type: 'button', 'aria-label': 'Dismiss', on: { click: () => toast.remove() } }, icon('close')) : null);
+        (this.root.querySelector('dialog[open]') || this.view).appendChild(toast);
+        if (!isError) setTimeout(() => toast.remove(), 4500);
     }
 
     fail(error) {
-        this.say(error && error.message ? error.message : 'Something went wrong. Details are in the Jellyfin log.');
+        this.toast(error && error.message ? error.message : 'Something went wrong. Details are in the Jellyfin log.', true);
     }
 
+    /* Runs a request behind a button. It is marked as busy, not disabled: a disabled button loses the
+       keyboard focus, and pressing it again meanwhile does nothing. */
     async busy(button, work) {
+        if (button && button.getAttribute('aria-busy') === 'true') return undefined;
         if (button) {
-            button.disabled = true;
             button.setAttribute('aria-busy', 'true');
+            button.setAttribute('aria-disabled', 'true');
         }
         try {
             return await work();
@@ -333,9 +429,9 @@ class KometaPage {
             this.fail(error);
             return undefined;
         } finally {
-            if (button && button.isConnected) {
-                button.disabled = false;
+            if (button) {
                 button.removeAttribute('aria-busy');
+                button.removeAttribute('aria-disabled');
             }
         }
     }
@@ -344,37 +440,52 @@ class KometaPage {
 
     render() {
         clear(this.root);
-        const overview = this.state.overview;
+        this.panel = null;
+        this.tabs = null;
         this.header = h('div', { class: 'kt-top' });
-        this.root.append(this.header, this.status);
+        this.banner = h('div');
+        this.root.append(this.header, this.status, this.banner);
         this.renderHeader();
+        this.renderBanner();
 
-        if (overview.setupRequired) {
+        if (this.state.overview.setupRequired) {
             this.renderSetup();
             return;
         }
 
         this.tabs = h('div', { class: 'kt-tabs', role: 'tablist', 'aria-label': 'KometaThemes sections' });
-        const sections = [['library', 'Library'], ['activity', 'Activity'], ['settings', 'Settings']];
-        for (const [id, label] of sections) {
-            const tab = h('button', {
+        for (const [id, label] of SECTIONS) {
+            this.tabs.appendChild(h('button', {
                 class: 'kt-tab',
+                type: 'button',
                 role: 'tab',
                 id: `kt-tab-${id}`,
-                'aria-selected': String(this.state.tab === id),
                 'aria-controls': 'kt-panel',
-                tabindex: this.state.tab === id ? '0' : '-1',
+                dataset: { tab: id },
                 on: { click: () => this.go(id) }
-            }, label);
-            if (id === 'library' && overview.counts.attention > 0) {
-                tab.appendChild(h('span', { class: 'kt-count', text: String(overview.counts.attention), 'aria-label': `${overview.counts.attention} need attention` }));
-            }
-            this.tabs.appendChild(tab);
+            }, label));
         }
         this.tabs.addEventListener('keydown', (event) => this.tabKeys(event, this.tabs));
-        this.panel = h('div', { id: 'kt-panel', role: 'tabpanel', 'aria-labelledby': `kt-tab-${this.state.tab}` });
+        this.panel = h('div', { id: 'kt-panel', role: 'tabpanel' });
         this.root.append(this.tabs, this.panel);
+        this.updateTabs();
         this.renderPanel();
+    }
+
+    updateTabs() {
+        if (!this.tabs) return;
+        const attention = this.state.overview.counts.attention;
+        for (const tab of this.tabs.children) {
+            const selected = tab.dataset.tab === this.state.tab;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            const old = tab.querySelector('.kt-count');
+            if (old) old.remove();
+            if (tab.dataset.tab === 'library' && attention > 0) {
+                tab.appendChild(h('span', { class: 'kt-count' }, String(attention), h('span', { class: 'kt-sr', text: attention === 1 ? ' needs attention' : ' need attention' })));
+            }
+        }
+        this.panel.setAttribute('aria-labelledby', `kt-tab-${this.state.tab}`);
     }
 
     tabKeys(event, list) {
@@ -393,20 +504,28 @@ class KometaPage {
     }
 
     go(tab) {
-        if (this.state.tab === 'settings' && tab !== 'settings' && this.settingsDirty() && !window.confirm('Leave without saving your changes?')) {
+        if (tab === this.state.tab) {
+            // The section in use: on an anime page it means back to the list, elsewhere nothing.
+            if (tab === 'library' && this.state.itemId) this.closeItem('library');
+            return;
+        }
+        if (this.state.tab === 'settings' && this.settingsDirty() && !window.confirm('Leave without saving your changes?')) {
+            const current = this.tabs.querySelector('[aria-selected="true"]');
+            if (current) current.focus();
             return;
         }
         this.preview.stop();
         this.state.tab = tab;
-        if (tab !== 'library') this.state.itemId = null;
-        if (tab === 'settings') this.state.settings = null;
-        this.render();
-        const active = this.tabs && this.tabs.querySelector('[aria-selected="true"]');
-        if (active) active.focus();
+        this.state.itemId = null;
+        this.state.settings = null;
+        this.updateTabs();
+        this.renderPanel();
     }
 
     renderPanel() {
+        this.shownFor = {};
         clear(this.panel);
+        this.syncUrl();
         if (this.state.tab === 'library') {
             return this.state.itemId ? this.renderItem() : this.renderLibrary();
         }
@@ -432,38 +551,47 @@ class KometaPage {
 
     renderHeader() {
         if (!this.header) return;
-        const { sync, lastCheck } = this.state.overview;
+        keepFocus(this.header, () => this.buildHeader());
+    }
+
+    buildHeader() {
+        const { sync, lastCheck, source, counts } = this.state.overview;
         clear(this.header);
         this.header.appendChild(h('div', { class: 'kt-brand' },
             h('img', { src: 'configurationpage?name=KometaThemesIcon', alt: '', width: '40', height: '40' }),
             h('h2', { text: 'Anime themes' })));
+        if (this.state.overview.setupRequired) return;
 
         const check = h('div', { class: 'kt-check' });
         if (sync.running) {
-            const percent = sync.total ? Math.round((100 * sync.done) / sync.total) : 0;
+            const known = sync.phase !== 'connecting' && !(sync.phase === 'matching' && !sync.done);
+            const percent = known && sync.total ? Math.round((100 * sync.done) / sync.total) : 0;
+            const label = sync.phase === 'connecting' ? 'Asking animethemes.moe…' : known ? `Checking ${sync.done} of ${sync.total}` : 'Matching your anime…';
             check.append(
                 h('span', { class: 'kt-dot kt-dot--run', 'aria-hidden': 'true' }),
-                h('span', { class: 'kt-num', text: sync.phase === 'matching' && !sync.done ? 'Matching your anime…' : `Checking ${sync.done} of ${sync.total}` }),
-                h('span', { class: 'kt-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent), 'aria-label': 'Check progress' }, h('i', { style: `transform:scaleX(${percent / 100})` })),
-                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: (e) => this.stopCheck(e.currentTarget) } }, icon('stop'), 'Stop'));
-            if (sync.current) check.insertBefore(h('span', { class: 'kt-muted', text: sync.current }), check.children[2]);
+                h('span', { class: 'kt-check-text' }, h('span', { class: 'kt-num', text: label }), sync.current && known ? h('small', { text: sync.current }) : null),
+                h('span', { class: 'kt-progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': known ? String(percent) : null, 'aria-label': 'Check progress' }, h('i', { style: `transform:scaleX(${percent / 100})` })),
+                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'check' }, on: { click: (e) => this.stopCheck(e.currentTarget) } }, icon('stop'), 'Stop'));
         } else {
-            const problems = this.state.overview.counts.attention;
+            const tone = source.state === 'down' ? 'error' : counts.attention ? 'warn' : lastCheck.utc ? 'ok' : 'idle';
             check.append(
-                h('span', { class: `kt-dot ${problems ? 'kt-dot--warn' : 'kt-dot--ok'}`, 'aria-hidden': 'true' }),
-                h('span', { title: lastCheck.summary || '', text: lastCheck.utc ? `Last check ${ago(lastCheck.utc)}` : 'Not checked yet' }),
-                h('button', { class: 'kt-btn', type: 'button', on: { click: (e) => this.startCheck(e.currentTarget, false) } }, icon('refresh'), 'Check now'));
+                h('span', { class: `kt-dot kt-dot--${tone}`, 'aria-hidden': 'true' }),
+                h('span', { class: 'kt-check-text' },
+                    h('span', { title: lastCheck.utc ? new Date(lastCheck.utc).toLocaleString() : null, text: lastCheck.utc ? `Last check ${ago(lastCheck.utc)}` : 'Not checked yet' }),
+                    lastCheck.utc && lastCheck.summary ? h('small', { text: lastCheck.summary }) : null),
+                h('button', { class: 'kt-btn', type: 'button', dataset: { focus: 'check' }, on: { click: (e) => this.startCheck(e.currentTarget, false) } }, icon('refresh'), 'Check now'));
         }
         this.header.appendChild(check);
     }
 
     async startCheck(button, retryProblems) {
-        await this.busy(button, async () => {
-            this.state.overview.sync = await api('POST', 'Check', { body: { retryProblems } });
-            this.say('Checking your anime. You can keep using the page.');
-            this.renderHeader();
-            this.schedulePoll();
-        });
+        const started = await this.busy(button, () => api('POST', 'Check', { body: { retryProblems } }));
+        // Refused, most often because one is running already: show that one.
+        const sync = started || await api('GET', 'Check').catch(() => null);
+        if (sync) this.state.overview.sync = sync;
+        if (started) this.say(retryProblems ? 'Checking your anime, the ones without a match included.' : 'Checking your anime. You can keep using the page.');
+        this.renderHeader();
+        this.schedulePoll();
     }
 
     async stopCheck(button) {
@@ -473,16 +601,51 @@ class KometaPage {
         });
     }
 
+    /* ---------- notes above the sections ---------- */
+
+    renderBanner() {
+        if (!this.banner) return;
+        const source = this.state.overview.source;
+        keepFocus(this.banner, () => {
+            clear(this.banner);
+            if (source.state !== 'down') return;
+            const since = source.sinceUtc ? ` It stopped ${ago(source.sinceUtc)}.` : '';
+            const text = h('div', { class: 'kt-muted' },
+                h('p', { text: source.needsUpdate
+                    ? 'The site answers in a way this version does not understand, so a KometaThemes update is probably needed: look in Dashboard, Plugins. The themes you have keep playing and are not touched.'
+                    : `The themes you have keep playing and are not touched. Checks go on by themselves once the site is back.${since}` }),
+                source.error ? h('p', { class: 'kt-reason', text: sentence(source.error) }) : null);
+            this.banner.appendChild(this.note('warn', source.needsUpdate ? 'KometaThemes cannot read animethemes.moe' : 'animethemes.moe is not answering', text, [
+                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'source' }, on: { click: (e) => this.checkSource(e.currentTarget) } }, icon('refresh'), 'Try again'),
+                source.needsUpdate ? h('a', { class: 'kt-btn kt-btn--quiet', href: 'https://github.com/iCosiSenpai/KometaThemes/releases', target: '_blank', rel: 'noopener' }, icon('link'), 'Releases') : null
+            ].filter(Boolean)));
+        }, () => this.header.querySelector('button'));
+    }
+
+    async checkSource(button) {
+        const source = await this.busy(button, () => api('POST', 'Source/Check'));
+        if (!source) return;
+        this.state.overview.source = source;
+        this.say(source.state === 'down' ? 'Still no answer from animethemes.moe.' : 'animethemes.moe answers again. Start a check when you like.');
+        this.renderBanner();
+        this.renderHeader();
+    }
+
     whatsNew() {
         const list = h('ul', {},
-            h('li', { text: 'Anime without an AniDB or AniList ID are found by their titles again, other titles and abbreviations included.' }),
-            h('li', { text: 'Seasons are matched to the entries animethemes.moe groups with the series, also when AniList is down or a movie sits between two seasons.' }),
-            h('li', { text: 'Openings and endings are counted separately, so long series keep their endings.' }));
-        return this.note('info', 'What’s new in KometaThemes 2.1', list, [
-            h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: async (e) => {
-                await this.busy(e.currentTarget, () => api('POST', 'WhatsNew/Dismiss'));
+            h('li', { text: 'animethemes.moe closed the service KometaThemes read until now. This version reads its new one, so matching and downloads work again.' }),
+            h('li', { text: 'When the site does not answer, this page says so and your files stay as they are.' }),
+            h('li', { text: 'A stopped or interrupted check goes on where it was instead of downloading again.' }));
+        return this.note('info', 'What’s new in KometaThemes 2.2', list, [
+            h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: async (event) => {
+                const button = event.currentTarget;
+                const note = button.closest('.kt-note');
+                const done = await this.busy(button, () => api('POST', 'WhatsNew/Dismiss').then(() => true));
+                if (!done) return;
                 this.state.overview.whatsNew = false;
-                e.currentTarget.closest('.kt-note').remove();
+                note.remove();
+                const search = this.panel && this.panel.querySelector('input[type="search"]');
+                if (search) search.focus({ preventScroll: true });
             } } }, 'Got it')
         ]);
     }
@@ -496,6 +659,7 @@ class KometaPage {
 
     async renderLibrary() {
         const panel = this.panel;
+        const shownFor = this.shownFor;
         const overview = this.state.overview;
         if (overview.whatsNew) panel.appendChild(this.whatsNew());
         if (!overview.libraries.some((library) => library.selected)) {
@@ -509,6 +673,7 @@ class KometaPage {
             ['all', 'All', counts.total],
             ['attention', 'Needs attention', counts.attention, 'kt-chip--warn'],
             ['pending', 'Not checked yet', counts.pending],
+            ['empty', 'No themes', counts.empty],
             ['manual', 'Matched by you', counts.manual],
             ['excluded', 'Excluded', counts.excluded]
         ];
@@ -518,14 +683,15 @@ class KometaPage {
                 class: `kt-chip ${extra || ''}`,
                 type: 'button',
                 'aria-pressed': String(this.state.filter === id),
+                dataset: { focus: `filter:${id}` },
                 on: { click: () => {
                     this.state.filter = id;
                     this.state.shown = LIBRARY_PAGE_SIZE;
-                    this.renderPanel();
+                    keepFocus(panel, () => this.renderPanel());
                 } }
-            }, label, h('b', { text: String(count) })));
+            }, label, h('b', { text: count.toLocaleString('en') })));
         }
-        const search = h('input', { type: 'search', name: 'kt-library-search', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search your anime…', 'aria-label': 'Search your anime', value: this.state.query });
+        const search = h('input', { type: 'search', name: 'kt-library-search', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search your anime…', 'aria-label': 'Search your anime', value: this.state.query, dataset: { focus: 'search' } });
         search.addEventListener('input', () => {
             this.state.query = search.value;
             this.state.shown = LIBRARY_PAGE_SIZE;
@@ -533,31 +699,49 @@ class KometaPage {
         });
         filters.appendChild(h('div', { class: 'kt-search' }, search));
         panel.appendChild(filters);
+        if (this.state.filter === 'attention' && counts.attention) {
+            panel.appendChild(h('div', { class: 'kt-hint' },
+                h('p', { class: 'kt-muted', text: 'These are tried again on their own, at longer and longer intervals. Pick the entry by hand, or try them all now.' }),
+                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'retry' }, disabled: overview.sync.running, on: { click: (e) => this.startCheck(e.currentTarget, true) } }, icon('refresh'), 'Try all again')));
+        } else if (this.state.filter === 'all' && counts.files) {
+            panel.appendChild(h('p', { class: 'kt-help kt-footprint', text: `${plural(counts.files, 'theme file', 'theme files')}, ${formatSize(counts.bytes)} on disk` }));
+        }
 
-        const list = h('ul', { class: 'kt-list', 'aria-busy': 'true' });
-        for (let i = 0; i < 6; i++) list.appendChild(h('li', { class: 'kt-skel', 'aria-hidden': 'true' }));
+        const list = h('ul', { class: 'kt-list' });
         const more = h('div', { class: 'kt-more' });
         panel.append(list, more);
+        if (this.state.library) {
+            this.renderRows(list, more);
+            return;
+        }
+        list.setAttribute('aria-busy', 'true');
+        for (let i = 0; i < 6; i++) list.appendChild(h('li', { class: 'kt-skel', 'aria-hidden': 'true' }));
 
         try {
             await this.ensureLibrary();
         } catch (error) {
+            if (shownFor !== this.shownFor) return;
             clear(list);
             list.removeAttribute('aria-busy');
             panel.replaceChild(this.note('error', 'The library could not be loaded', error.message, [h('button', { class: 'kt-btn', type: 'button', on: { click: () => this.renderPanel() } }, 'Try again')]), list);
             return;
         }
+        if (shownFor !== this.shownFor) return;
         list.removeAttribute('aria-busy');
         this.renderRows(list, more);
     }
 
     filteredLibrary() {
-        const query = this.state.query.trim().toLowerCase();
+        const words = fold(this.state.query).split(' ').filter(Boolean);
         return this.state.library.filter((row) => {
-            if (query && !row.name.toLowerCase().includes(query)) return false;
+            if (words.length) {
+                const name = fold(`${row.name} ${row.year || ''}`);
+                if (!words.every((word) => name.includes(word))) return false;
+            }
             switch (this.state.filter) {
                 case 'attention': return row.status === 'attention' || row.status === 'failed';
                 case 'pending': return row.status === 'pending';
+                case 'empty': return row.status === 'empty';
                 case 'manual': return row.manual;
                 case 'excluded': return row.status === 'excluded';
                 default: return true;
@@ -566,6 +750,7 @@ class KometaPage {
     }
 
     renderRows(list, more) {
+        if (!this.state.library) return;
         clear(list);
         clear(more);
         const rows = this.filteredLibrary();
@@ -578,8 +763,11 @@ class KometaPage {
         for (const row of rows.slice(0, this.state.shown)) list.appendChild(h('li', {}, this.libraryRow(row)));
         if (rows.length > this.state.shown) {
             more.appendChild(h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => {
+                const next = this.state.shown;
                 this.state.shown += LIBRARY_PAGE_SIZE;
                 this.renderRows(list, more);
+                const row = list.children[next] && list.children[next].querySelector('button');
+                if (row) row.focus({ preventScroll: true });
             } } }, `Show ${Math.min(LIBRARY_PAGE_SIZE, rows.length - this.state.shown)} more of ${rows.length}`));
         }
     }
@@ -592,7 +780,7 @@ class KometaPage {
             if (row.seasonsWithOwnThemes) songs.appendChild(document.createTextNode(`, own themes in ${plural(row.seasonsWithOwnThemes, 'season', 'seasons')}`));
         } else {
             songs.textContent = {
-                attention: 'Not found on animethemes.moe',
+                attention: row.detail ? sentence(row.detail).replace(/\.$/, '') : 'Not found on animethemes.moe',
                 failed: row.detail || 'Downloads failed',
                 pending: 'Waiting for the next check',
                 empty: 'No theme fits your settings',
@@ -601,17 +789,18 @@ class KometaPage {
         }
 
         let status;
+        let label = 'Find a match';
         if (row.status === 'attention') {
-            status = h('span', { class: 'kt-btn kt-btn--warn', 'aria-hidden': 'true', text: 'Find a match' });
+            status = h('span', { class: 'kt-btn kt-btn--warn', text: label });
         } else {
-            const label = row.manual && row.status === 'ready' ? 'Matched by you' : {
+            label = row.manual && row.status === 'ready' ? 'Matched by you' : {
                 ready: 'Ready', failed: 'Download failed', pending: 'Not checked', empty: 'No themes', excluded: 'Excluded'
             }[row.status];
             const kind = row.manual && row.status === 'ready' ? 'manual' : row.status;
             status = h('span', { class: `kt-status kt-status--${kind}`, text: label });
         }
 
-        return h('button', { class: 'kt-row', type: 'button', dataset: { id: row.id }, on: { click: () => this.openItem(row.id) }, 'aria-label': `${row.name}, ${meta}. ${songs.textContent}` },
+        return h('button', { class: 'kt-row', type: 'button', dataset: { id: row.id, focus: `row:${row.id}` }, on: { click: () => this.openItem(row.id) }, 'aria-label': `${row.name}, ${meta}. ${songs.textContent}. ${label}` },
             poster(row.id, row.name, 120),
             h('span', { class: 'kt-name' }, h('b', { text: row.name }), h('span', { text: meta })),
             songs,
@@ -628,50 +817,82 @@ class KometaPage {
 
     /* ---------- anime page ---------- */
 
-    openItem(itemId) {
+    openItem(itemId, from) {
         this.preview.stop();
+        this.state.scroll = window.scrollY;
+        this.state.from = from || 'library';
+        this.state.tab = 'library';
         this.state.itemId = itemId;
         this.state.detail = null;
         this.state.folderIndex = 0;
+        this.updateTabs();
         this.renderPanel();
         window.scrollTo({ top: 0 });
+        const back = this.panel.querySelector('.kt-back');
+        if (back) back.focus({ preventScroll: true });
     }
 
-    async closeItem() {
+    async closeItem(to) {
         this.preview.stop();
         const id = this.state.itemId;
+        const target = to || this.state.from;
+        this.state.from = 'library';
         this.state.itemId = null;
         this.state.detail = null;
+        this.state.tab = target;
+        this.updateTabs();
         await this.renderPanel();
-        const row = id && this.panel.querySelector(`.kt-row[data-id="${id}"]`);
-        if (row) row.focus();
+        if (this.state.tab !== target || this.state.itemId) return;
+        window.scrollTo({ top: this.state.scroll });
+        const row = [...this.panel.querySelectorAll('[data-id]')].find((node) => node.dataset.id === id);
+        (row || this.tabs.querySelector('[aria-selected="true"]')).focus();
     }
 
     async renderItem() {
         const panel = this.panel;
-        panel.appendChild(h('button', { class: 'kt-btn kt-btn--quiet kt-back', type: 'button', on: { click: () => this.closeItem() } }, icon('back'), 'Library'));
+        const shownFor = this.shownFor;
+        const back = this.state.from === 'activity' ? 'Activity' : 'Library';
+        panel.appendChild(h('button', { class: 'kt-btn kt-btn--quiet kt-back', type: 'button', on: { click: () => this.closeItem() } }, icon('back'), back));
         const holder = h('div', { 'aria-busy': 'true' }, h('div', { class: 'kt-skel' }), h('div', { class: 'kt-skel' }), h('div', { class: 'kt-skel' }));
         panel.appendChild(holder);
+        let detail;
         try {
-            this.state.detail = await api('GET', `Items/${this.state.itemId}`);
+            detail = await api('GET', `Items/${this.state.itemId}`);
         } catch (error) {
+            if (shownFor !== this.shownFor) return;
             holder.replaceWith(this.note('error', 'This anime could not be opened', error.message, [
                 h('button', { class: 'kt-btn', type: 'button', on: { click: () => this.renderPanel() } }, 'Try again')
             ]));
             return;
         }
+        // Another anime was opened meanwhile: its page must not show this one.
+        if (shownFor !== this.shownFor) return;
+        this.state.detail = detail;
         holder.replaceWith(this.itemView());
     }
 
-    refreshItem(detail, message) {
-        this.state.detail = detail;
-        this.state.library = null;
+    /* Rebuilds the open anime from fresh data; open folds and the focused control stay as they were. */
+    showDetail(detail, focusNext) {
+        if (detail) this.state.detail = detail;
         const current = this.panel.querySelector('.kt-detail');
-        if (current) current.replaceWith(this.itemView());
-        if (message) this.say(message);
+        if (!current) return;
+        const open = [...current.querySelectorAll('details[open][data-fold]')].map((fold) => fold.dataset.fold);
+        const view = this.itemView();
+        for (const fold of view.querySelectorAll('details[data-fold]')) fold.open = open.includes(fold.dataset.fold);
+        keepFocus(this.panel, () => current.replaceWith(view), () => (focusNext && view.querySelector(focusNext)) || view.querySelector('h2'));
+    }
+
+    refreshItem(detail, message, focusNext) {
+        if (this.state.library) this.state.library = this.state.library.map((row) => (row.id === detail.id ? detail.summary : row));
+        const here = this.state.itemId && this.state.detail && this.state.detail.id === detail.id;
+        if (here) this.showDetail(detail, focusNext);
+        // The answer to something started on an anime the reader has left: say which one it is about.
+        if (message) this.say(here ? message : `${detail.name}: ${message}`);
         api('GET', 'State').then((overview) => {
             this.state.overview = overview;
             this.renderHeader();
+            this.renderBanner();
+            this.updateTabs();
         }).catch(() => {});
     }
 
@@ -685,21 +906,22 @@ class KometaPage {
             summary.openings || summary.endings
                 ? h('span', { text: [plural(summary.openings, 'opening', 'openings'), plural(summary.endings, 'ending', 'endings')].join(', ') + ' in the library' })
                 : null,
-            summary.checkedUtc ? h('span', { text: `Checked ${ago(summary.checkedUtc)}` }) : null);
+            summary.files ? h('span', { text: `${plural(summary.files, 'file', 'files')}, ${formatSize(summary.bytes)}` }) : null,
+            summary.checkedUtc ? h('span', { title: new Date(summary.checkedUtc).toLocaleString(), text: `Checked ${ago(summary.checkedUtc)}` }) : null);
 
         const actions = h('div', { class: 'kt-row-actions' });
         if (excluded) {
-            actions.appendChild(h('button', { class: 'kt-btn', type: 'button', on: { click: (e) => this.include(e.currentTarget) } }, 'Manage it again'));
+            actions.appendChild(h('button', { class: 'kt-btn', type: 'button', dataset: { focus: 'include' }, on: { click: (e) => this.include(e.currentTarget) } }, 'Manage it again'));
         } else {
             actions.append(
-                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: (e) => this.checkItem(e.currentTarget, false) } }, icon('refresh'), 'Check again'),
-                h('button', { class: 'kt-btn kt-btn--quiet', type: 'button', on: { click: (e) => this.confirmButton(e.currentTarget, 'Download all again?', () => this.checkItem(e.currentTarget, true)) } }, icon('download'), 'Download again'),
-                h('button', { class: 'kt-btn kt-btn--quiet', type: 'button', on: { click: () => this.openExclude() } }, icon('block'), 'Exclude'));
+                h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'recheck' }, on: { click: (e) => this.checkItem(e.currentTarget, false) } }, icon('refresh'), 'Check again'),
+                h('button', { class: 'kt-btn kt-btn--quiet', type: 'button', dataset: { focus: 'redownload' }, on: { click: (e) => this.confirmButton(e.currentTarget, 'Download all again?', (button) => this.checkItem(button, true)) } }, icon('download'), 'Download again'),
+                h('button', { class: 'kt-btn kt-btn--quiet', type: 'button', dataset: { focus: 'exclude' }, on: { click: () => this.openExclude() } }, icon('block'), 'Exclude'));
         }
 
         const side = h('aside', { class: 'kt-side' },
             poster(detail.id, detail.name, 420, 'kt-cover'),
-            h('h2', { text: detail.name }),
+            h('h2', { text: detail.name, tabindex: '-1' }),
             facts,
             actions);
 
@@ -711,21 +933,26 @@ class KometaPage {
             const unresolved = detail.problem.reason === 'Unresolved';
             main.appendChild(this.note('warn',
                 unresolved ? 'No match on animethemes.moe yet' : 'Some files could not be downloaded',
-                `${capitalize(detail.problem.error || '')}. Next automatic try ${ago(detail.problem.nextAttemptUtc)}.`.replace(/^\. /, ''),
+                [sentence(detail.problem.error), nextTry(detail.problem.nextAttemptUtc)].filter(Boolean).join(' '),
                 unresolved
-                    ? [h('button', { class: 'kt-btn', type: 'button', on: { click: () => this.openMatch(detail.folders[0] || null) } }, icon('search'), 'Find a match')]
+                    ? [h('button', { class: 'kt-btn', type: 'button', dataset: { focus: 'match-note' }, on: { click: () => this.openMatch(detail.folders[0] || null) } }, icon('search'), 'Find a match')]
                     : [h('button', { class: 'kt-btn', type: 'button', on: { click: (e) => this.checkItem(e.currentTarget, false) } }, 'Try again')]));
         }
         if (detail.note) main.appendChild(this.note('warn', 'Themes cannot be added here', detail.note));
 
+        const shown = Math.max(0, Math.min(this.state.folderIndex, detail.folders.length - 1));
         if (detail.folders.length > 1) {
             const tabs = h('div', { class: 'kt-seasons', role: 'tablist', 'aria-label': 'Series and seasons' });
             detail.folders.forEach((folder, index) => {
                 tabs.appendChild(h('button', {
                     class: 'kt-tab',
                     role: 'tab',
-                    'aria-selected': String(index === this.state.folderIndex),
-                    tabindex: index === this.state.folderIndex ? '0' : '-1',
+                    type: 'button',
+                    id: `kt-folder-tab-${index}`,
+                    'aria-selected': String(index === shown),
+                    'aria-controls': index === shown ? 'kt-folder' : null,
+                    tabindex: index === shown ? '0' : '-1',
+                    dataset: { focus: `folder:${index}` },
                     'aria-label': folder.seasonNumber > 0 ? `${folder.label}, ${folderState(folder)}` : null,
                     on: { click: () => this.showFolder(index) }
                 }, folder.seasonNumber > 0 ? h('i', { class: `kt-tabdot kt-tabdot--${folder.match.state}`, 'aria-hidden': 'true' }) : null, folder.label));
@@ -734,8 +961,16 @@ class KometaPage {
             main.appendChild(tabs);
         }
 
-        const folder = detail.folders[Math.min(this.state.folderIndex, detail.folders.length - 1)];
-        if (folder) main.appendChild(this.folderView(folder, excluded));
+        const folder = detail.folders[shown];
+        if (folder) {
+            const view = this.folderView(folder, excluded);
+            view.id = 'kt-folder';
+            if (detail.folders.length > 1) {
+                view.setAttribute('role', 'tabpanel');
+                view.setAttribute('aria-labelledby', `kt-folder-tab-${shown}`);
+            }
+            main.appendChild(view);
+        }
         main.appendChild(this.itemActivity());
 
         return h('div', { class: 'kt-detail' }, side, main);
@@ -744,10 +979,12 @@ class KometaPage {
     showFolder(index) {
         this.preview.stop();
         this.state.folderIndex = index;
-        const view = this.itemView();
-        this.panel.querySelector('.kt-detail').replaceWith(view);
-        const tab = view.querySelector('.kt-seasons [aria-selected="true"]');
-        if (tab) tab.focus();
+        this.showDetail(null);
+        const tab = this.panel.querySelector('.kt-seasons [aria-selected="true"]');
+        if (tab) {
+            tab.focus({ preventScroll: true });
+            tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
     }
 
     seasonPlan(folders) {
@@ -778,7 +1015,7 @@ class KometaPage {
     }
 
     folderView(folder, excluded) {
-        const box = h('section', { class: 'kt-main', 'aria-label': folder.label });
+        const box = h('div', { class: 'kt-main' });
         box.appendChild(this.matchLine(folder, excluded));
         const folders = this.state.detail.folders;
         if (folder.seasonNumber === 0 && folders.some((f) => f.seasonNumber > 0)) box.appendChild(this.seasonPlan(folders));
@@ -830,7 +1067,7 @@ class KometaPage {
 
         const buttons = h('div', { class: 'kt-row-actions' });
         if (!excluded) {
-            buttons.appendChild(h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => this.openMatch(folder) } }, icon('search'), match.state === 'matched' ? 'Change match' : 'Find a match'));
+            buttons.appendChild(h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'match' }, on: { click: () => this.openMatch(folder) } }, icon('search'), match.state === 'matched' ? 'Change match' : 'Find a match'));
             if (match.manual) {
                 buttons.appendChild(h('button', { class: 'kt-btn kt-btn--quiet', type: 'button', on: { click: (e) => this.clearMatch(e.currentTarget, folder) } }, 'Use the automatic match'));
             }
@@ -839,42 +1076,63 @@ class KometaPage {
     }
 
     episodeMap(folder) {
+        // How far the map goes: the episodes in the library, or the last one a theme is listed for.
         let last = folder.episodes || 0;
-        for (const theme of folder.themes) for (const range of theme.ranges) last = Math.max(last, range[1]);
-        if (!last || last > 400) return null;
-
-        const grid = h('div', { class: 'kt-map-grid', style: `grid-template-columns: 2.4rem repeat(${last}, minmax(${last > 60 ? 6 : 18}px, 1fr))`, 'aria-hidden': 'true' });
-        grid.appendChild(h('span'));
-        const step = last > 60 ? 10 : last > 26 ? 5 : 1;
-        for (let episode = 1; episode <= last; episode++) {
-            grid.appendChild(h('span', { class: 'kt-map-ep', text: episode === 1 || episode % step === 0 ? String(episode) : '' }));
+        for (const theme of folder.themes) {
+            for (const [start, end] of theme.ranges) last = Math.max(last, end === null ? start : end);
         }
+        if (!last) return null;
 
-        let row = 2;
+        const at = (episode) => `${((episode - 1) / last) * 100}%`;
+        const grid = h('div', { class: 'kt-map-grid', style: `min-width:${Math.min(960, Math.max(280, last * 18))}px`, 'aria-hidden': 'true' });
+        const step = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((size) => last / size <= 26) || 1000;
+        const ruler = h('div', { class: 'kt-map-ruler' });
+        for (let episode = 1; episode <= last; episode++) {
+            if (episode !== 1 && episode % step !== 0) continue;
+            ruler.appendChild(h('span', { style: `left:${at(episode)};width:${100 / last}%` }, h('i', { text: String(episode) })));
+        }
+        grid.append(h('span'), ruler);
+
         for (const lane of ['OP', 'ED']) {
             const themes = folder.themes.filter((theme) => theme.type === lane);
             if (!themes.length) continue;
-            grid.appendChild(h('span', { class: 'kt-map-lane', style: `grid-row:${row};grid-column:1`, text: lane }));
-            themes.forEach((theme) => {
-                const ranges = theme.ranges.length ? theme.ranges : [[1, last]];
-                const color = `kt-c${folder.themes.indexOf(theme) % 4}`;
-                for (const [start, end] of ranges) {
-                    if (start < 1 || start > last) continue;
-                    grid.appendChild(h('span', {
-                        class: `kt-map-bar ${color} ${theme.audio.wanted || theme.video.wanted ? '' : 'kt-off'}`,
-                        style: `grid-row:${row};grid-column:${start + 1} / ${Math.min(end, last) + 2}`,
-                        dataset: { theme: String(theme.themeId) },
-                        title: `${theme.code} ${theme.title || ''}`
-                    }, h('span', { text: theme.title || theme.code })));
+            // Songs that share episodes go on lines of their own; drawn on one, the last covered the others.
+            const lines = [];
+            for (const theme of themes) {
+                const spans = (theme.ranges.length ? theme.ranges : [[1, null]])
+                    .map(([start, end]) => [start, end === null ? last : Math.min(end, last)])
+                    .filter(([start, end]) => start >= 1 && start <= end);
+                let line = lines.find((used) => spans.every(([start, end]) => used.taken.every(([a, b]) => end < a || start > b)));
+                if (!line) {
+                    line = { taken: [], bars: h('div', { class: 'kt-map-line' }) };
+                    lines.push(line);
                 }
-            });
-            row++;
+                for (const [start, end] of spans) {
+                    const width = (end - start + 1) / last;
+                    line.taken.push([start, end]);
+                    line.bars.appendChild(h('span', {
+                        class: `kt-map-bar kt-c${folder.themes.indexOf(theme) % 4}${isThere(theme) ? '' : ' kt-off'}`,
+                        style: `left:${at(start)};width:calc(${width * 100}% - 3px)`,
+                        dataset: { theme: String(theme.themeId) },
+                        title: `${theme.code} ${theme.title || ''}`.trim()
+                    }, width > 0.06 ? h('span', { text: theme.title || theme.code }) : null));
+                }
+            }
+            grid.append(h('span', { class: 'kt-map-lane', text: lane }), h('div', { class: 'kt-map-lines' }, lines.map((line) => line.bars)));
         }
 
         const caption = folder.episodes
             ? `${plural(folder.episodes, 'episode', 'episodes')} in your library. Bars show the episodes each song plays in.`
             : 'Bars show the episodes each song plays in, as animethemes.moe lists them.';
-        return h('figure', { class: 'kt-map', style: 'margin:0' }, grid, h('figcaption', { class: 'kt-map-caption', text: caption }));
+        const strip = h('div', { class: 'kt-map-scroll' }, grid);
+        // Where it does not fit it scrolls sideways, and then it must take the keyboard focus.
+        requestAnimationFrame(() => {
+            if (strip.scrollWidth <= strip.clientWidth + 1) return;
+            strip.tabIndex = 0;
+            strip.setAttribute('role', 'group');
+            strip.setAttribute('aria-label', 'Episode map. The list below has the same episodes.');
+        });
+        return h('figure', { class: 'kt-map' }, strip, h('figcaption', { class: 'kt-map-caption', text: caption }));
     }
 
     trackList(folder, excluded) {
@@ -909,8 +1167,8 @@ class KometaPage {
                     this.mediaToggle(folder, theme, 'audio', 'Song', excluded),
                     this.mediaToggle(folder, theme, 'video', 'Video', excluded)));
 
-            item.addEventListener('mouseenter', () => this.highlight(theme.themeId, true));
-            item.addEventListener('mouseleave', () => this.highlight(theme.themeId, false));
+            for (const event of ['mouseenter', 'focusin']) item.addEventListener(event, () => this.highlight(theme.themeId, true));
+            for (const event of ['mouseleave', 'focusout']) item.addEventListener(event, () => this.highlight(theme.themeId, false));
             list.appendChild(item);
         });
         return list;
@@ -924,7 +1182,8 @@ class KometaPage {
         const state = theme[media];
         const saved = Boolean(state.file);
         let title;
-        if (saved) title = `${label} is in the folder (${state.file}). Click to remove it and keep it out.`;
+        if (state.covered) title = `Your own file ${state.covered} is already here, so nothing is downloaded. Click to add the one from animethemes.moe next to it.`;
+        else if (saved) title = `${label} is in the folder (${state.file}). Click to remove it and keep it out.`;
         else if (state.wanted) title = `${label} downloads at the next check. Click to keep it out.`;
         else title = state.choice === false ? `${label} is kept out by you. Click to download it.` : `${label} is not included by your settings. Click to download it anyway.`;
 
@@ -932,18 +1191,20 @@ class KometaPage {
             class: 'kt-toggle',
             type: 'button',
             'aria-pressed': String(state.wanted),
-            'data-state': saved ? 'saved' : state.wanted ? 'pending' : 'off',
+            'data-state': state.covered ? 'yours' : saved ? 'saved' : state.wanted ? 'pending' : 'off',
+            dataset: { focus: `${media}:${theme.themeId}` },
             title,
             'aria-label': `${label} of ${theme.code}: ${title}`,
             disabled: excluded,
             on: { click: (e) => this.toggleMedia(e.currentTarget, folder, theme, media) }
-        }, icon(saved ? 'check' : media === 'audio' ? 'music' : 'video'), label);
+        }, icon(saved ? 'check' : media === 'audio' ? 'music' : 'video'), state.covered ? `${label}: yours` : label);
     }
 
     async toggleMedia(button, folder, theme, media) {
         const state = theme[media];
         const wanted = !state.wanted;
-        const choice = wanted === state.bySettings ? null : wanted;
+        // Next to the owner's own file a theme is added only when it is asked for by name.
+        const choice = wanted === state.bySettings && !state.covered ? null : wanted;
         const body = { change: media, [media]: choice };
         const detail = await this.busy(button, () => api('PUT', `Items/${folder.itemId}/Themes/${theme.themeId}`, { body }));
         if (detail) {
@@ -961,7 +1222,7 @@ class KometaPage {
                 type: 'button',
                 'aria-label': `Delete ${file.fileName}`,
                 title: 'Delete this file',
-                on: { click: (e) => this.confirmButton(e.currentTarget, 'Delete?', () => this.deleteFile(e.currentTarget, folder, file)) }
+                on: { click: (e) => this.confirmButton(e.currentTarget, 'Delete?', (button) => this.deleteFile(button, folder, file)) }
             }, icon('trash'));
             list.appendChild(h('li', { class: 'kt-file' },
                 h('span', {}, h('code', { text: `${file.directory}/${file.fileName}` }), h('span', { class: 'kt-muted', text: ` ${formatSize(file.size)}` })),
@@ -969,38 +1230,44 @@ class KometaPage {
                 remove || h('span')));
         }
         const yours = folder.files.filter((file) => file.source === 'yours').length;
-        return h('details', { class: 'kt-fold' },
-            h('summary', { text: `Files in this folder (${folder.files.length})` }),
+        return h('details', { class: 'kt-fold', dataset: { fold: 'files' } },
+            h('summary', { text: `Files in this folder (${folder.files.length})`, dataset: { focus: 'files' } }),
             yours ? h('p', { class: 'kt-help', text: 'Files not from KometaThemes are yours: they are never renamed or deleted, and Jellyfin plays them too.' }) : null,
             list);
     }
 
+    /* Asks for a second press. The button goes back to normal when it loses the focus or after a while,
+       and always before the action runs, so a failed action leaves it usable. */
     confirmButton(button, question, action) {
-        if (button.dataset.confirm === 'yes') {
-            delete button.dataset.confirm;
-            action();
+        const undo = this.armed.get(button);
+        if (undo) {
+            undo();
+            action(button);
             return;
         }
         const original = [...button.childNodes];
-        const wasLabel = button.getAttribute('aria-label');
-        button.dataset.confirm = 'yes';
+        const label = button.getAttribute('aria-label');
+        const reset = () => {
+            clearTimeout(timer);
+            button.removeEventListener('blur', reset);
+            this.armed.delete(button);
+            clear(button).append(...original);
+            if (label) button.setAttribute('aria-label', label);
+            else button.removeAttribute('aria-label');
+            button.classList.remove('kt-armed');
+        };
+        const timer = setTimeout(reset, 8000);
+        button.addEventListener('blur', reset);
+        this.armed.set(button, reset);
         clear(button).append(question);
         button.setAttribute('aria-label', `${question} Press again to confirm.`);
-        button.classList.add('kt-btn', 'kt-btn--danger');
-        setTimeout(() => {
-            if (!button.isConnected || button.dataset.confirm !== 'yes') return;
-            delete button.dataset.confirm;
-            clear(button).append(...original);
-            if (wasLabel) button.setAttribute('aria-label', wasLabel);
-            else button.removeAttribute('aria-label');
-            button.classList.remove('kt-btn--danger');
-            if (button.classList.contains('kt-icon-btn')) button.classList.remove('kt-btn');
-        }, 4000);
+        button.classList.add('kt-armed');
     }
 
     async deleteFile(button, folder, file) {
         const detail = await this.busy(button, () => api('DELETE', `Items/${folder.itemId}/Files`, { query: { directory: file.directory, name: file.fileName } }));
-        if (detail) this.refreshItem(detail, `Deleted ${file.fileName}.`);
+        if (!detail) return;
+        this.refreshItem(detail, `Deleted ${file.fileName}. It stays out.`, 'details[data-fold="files"] > summary');
     }
 
     youTubeForm(folder) {
@@ -1022,7 +1289,7 @@ class KometaPage {
             const detail = await this.busy(submit, () => api('POST', `Items/${folder.itemId}/YouTube`, { body }));
             if (detail) this.refreshItem(detail, 'Added from YouTube.');
         });
-        return h('details', { class: 'kt-fold' }, h('summary', { text: 'Add a song from YouTube' }), form);
+        return h('details', { class: 'kt-fold', dataset: { fold: 'youtube' } }, h('summary', { text: 'Add a song from YouTube', dataset: { focus: 'youtube' } }), form);
     }
 
     field(label, control, help) {
@@ -1032,12 +1299,13 @@ class KometaPage {
     }
 
     itemActivity() {
-        const fold = h('details', { class: 'kt-fold' }, h('summary', { text: 'Recent activity for this anime' }));
+        const itemId = this.state.detail.id;
+        const fold = h('details', { class: 'kt-fold', dataset: { fold: 'activity' } }, h('summary', { text: 'Recent activity for this anime', dataset: { focus: 'activity' } }));
         fold.addEventListener('toggle', async () => {
             if (!fold.open || fold.dataset.loaded) return;
             fold.dataset.loaded = 'true';
             try {
-                const entries = await api('GET', 'Activity', { query: { limit: 20, itemId: this.state.detail.id } });
+                const entries = await api('GET', 'Activity', { query: { limit: 20, itemId } });
                 fold.appendChild(entries.length ? this.activityList(entries, false) : h('p', { class: 'kt-muted', text: 'Nothing yet.' }));
             } catch (error) {
                 fold.appendChild(h('p', { class: 'kt-muted', text: error.message }));
@@ -1047,21 +1315,24 @@ class KometaPage {
     }
 
     async checkItem(button, redownload) {
-        const detail = await this.busy(button, () => api('POST', `Items/${this.state.detail.id}/Check`, { query: redownload ? { redownload: true } : undefined }));
+        const before = this.state.detail;
+        const detail = await this.busy(button, () => api('POST', `Items/${before.id}/Check`, { query: redownload ? { redownload: true } : undefined }));
         if (!detail) return;
-        const before = this.state.detail.summary;
-        const after = detail.summary;
-        let message = 'Up to date.';
-        if (after.status === 'attention') message = 'Still no match on animethemes.moe. Find it by hand.';
-        else if (after.status === 'failed') message = 'Some files could not be downloaded. See the note at the top.';
+        const files = (d) => d.folders.flatMap((folder) => folder.files.map((file) => `${folder.itemId}/${file.directory}/${file.fileName}`)).sort().join('|');
+        let message = 'Everything is up to date.';
+        if (detail.folders.some((folder) => folder.match.state === 'unavailable')) message = 'animethemes.moe did not answer for part of it. Nothing was changed there.';
+        else if (detail.summary.status === 'attention') message = 'Still no match on animethemes.moe. Find it by hand.';
+        else if (detail.summary.status === 'failed') message = 'Some files could not be downloaded. See the note at the top.';
         else if (redownload) message = 'Downloaded again.';
-        else if (after.openings + after.endings !== before.openings + before.endings) message = 'Themes updated.';
+        else if (files(detail) !== files(before)) message = 'Themes updated.';
         this.refreshItem(detail, message);
     }
 
     async clearMatch(button, folder) {
         const detail = await this.busy(button, () => api('DELETE', `Items/${folder.itemId}/Match`));
-        if (detail) this.refreshItem(detail, 'Back to the automatic match.');
+        if (!detail) return;
+        const now = detail.folders.find((other) => other.itemId === folder.itemId)?.match.state;
+        this.refreshItem(detail, now === 'notFound' ? 'Match removed, with its themes. animethemes.moe has no automatic match.' : 'Back to the automatic match.');
     }
 
     async include(button) {
@@ -1083,7 +1354,8 @@ class KometaPage {
     }
 
     async exclude(button, deleteFiles, close) {
-        const detail = await this.busy(button, () => api('PUT', `Items/${this.state.detail.id}/Excluded`, { query: deleteFiles ? { deleteFiles: true } : undefined }));
+        const id = this.state.detail.id;
+        const detail = await this.busy(button, () => api('PUT', `Items/${id}/Excluded`, { query: deleteFiles ? { deleteFiles: true } : undefined }));
         if (!detail) return;
         close();
         this.refreshItem(detail, deleteFiles ? 'Excluded, and its files are deleted.' : 'Excluded. Its files stay where they are.');
@@ -1093,10 +1365,7 @@ class KometaPage {
 
     dialog(title, build) {
         const dialog = h('dialog', { class: 'kt-dialog', 'aria-labelledby': 'kt-dialog-title' });
-        const close = () => {
-            this.preview.stop();
-            dialog.close();
-        };
+        const close = () => dialog.close();
         const head = h('div', { class: 'kt-dialog-head' },
             h('h3', { id: 'kt-dialog-title', text: title }),
             h('button', { class: 'kt-icon-btn', type: 'button', 'aria-label': 'Close', on: { click: close } }, icon('close')));
@@ -1106,15 +1375,26 @@ class KometaPage {
         dialog.appendChild(inner);
         const extra = build(body, foot, close, inner);
         inner.append(...(extra ? [extra] : []), body, foot);
-        dialog.addEventListener('close', () => dialog.remove());
+        // Also reached by Escape, which must stop a playing preview too.
+        dialog.addEventListener('close', () => {
+            this.preview.stop();
+            dialog.remove();
+        });
+        // Only a press that starts on the backdrop closes: selecting text and letting go outside does not.
+        let pressed = false;
+        dialog.addEventListener('pointerdown', (event) => { pressed = event.target === dialog; });
         dialog.addEventListener('click', (event) => {
-            if (event.target === dialog) close();
+            if (event.target === dialog && pressed) close();
         });
         this.root.appendChild(dialog);
         dialog.showModal();
         const focus = dialog.querySelector('input, .kt-dialog-foot button');
         if (focus) focus.focus();
         return dialog;
+    }
+
+    closeDialogs() {
+        for (const dialog of this.root.querySelectorAll('dialog[open]')) dialog.close();
     }
 
     openMatch(folder) {
@@ -1140,12 +1420,15 @@ class KometaPage {
             foot.appendChild(h('p', { class: 'kt-help', style: 'margin-right:auto', text: 'Results come from animethemes.moe. Pick the entry whose year and format match.' }));
             foot.appendChild(h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: close } }, 'Cancel'));
 
+            let latest = 0;
             const search = async () => {
                 const query = input.value.trim();
                 if (!query) return;
+                const mine = ++latest;
                 clear(results).appendChild(h('p', { class: 'kt-muted', text: 'Searching…' }));
                 try {
                     const found = await api('GET', `Items/${target.itemId}/Search`, { query: { q: query } });
+                    if (mine !== latest) return;
                     clear(results);
                     if (!found.length) {
                         results.appendChild(h('p', { class: 'kt-muted', text: 'Nothing found. Try the Japanese or English title, or fewer words.' }));
@@ -1153,7 +1436,8 @@ class KometaPage {
                     }
                     found.forEach((anime, index) => results.appendChild(this.resultRow(anime, index === 0, target, close)));
                 } catch (error) {
-                    clear(results).appendChild(h('p', { class: 'kt-muted', text: error.message }));
+                    if (mine !== latest) return;
+                    clear(results).appendChild(h('p', { class: 'kt-problem', text: error.message }));
                 }
             };
             bar.addEventListener('submit', (event) => {
@@ -1172,7 +1456,8 @@ class KometaPage {
             : h('span', { class: 'kt-poster', 'aria-hidden': 'true', text: anime.name.charAt(0) });
         const meta = [anime.season && anime.year ? `${anime.season} ${anime.year}` : anime.year, anime.format, anime.themes == null ? null : plural(anime.themes, 'theme', 'themes')].filter(Boolean).join(', ');
         const toggle = h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', 'aria-expanded': 'false' }, 'Preview');
-        const row = h('div', { class: 'kt-result', role: 'listitem', 'aria-expanded': 'false' },
+        toggle.setAttribute('aria-label', `Preview ${anime.name}`);
+        const row = h('div', { class: 'kt-result', role: 'listitem' },
             cover,
             h('span', { class: 'kt-name' }, h('b', { text: anime.name }), h('span', { text: meta })),
             h('span', { class: 'kt-row-actions' },
@@ -1182,8 +1467,11 @@ class KometaPage {
         let pick = null;
         toggle.addEventListener('click', async () => {
             const open = toggle.getAttribute('aria-expanded') !== 'true';
+            toggle.textContent = open ? 'Hide' : 'Preview';
+            toggle.setAttribute('aria-label', `${toggle.textContent} ${anime.name}`);
+            if (!open) this.preview.stop();
             toggle.setAttribute('aria-expanded', String(open));
-            row.setAttribute('aria-expanded', String(open));
+            row.classList.toggle('kt-open', open);
             if (!open) {
                 if (pick) pick.hidden = true;
                 return;
@@ -1212,7 +1500,11 @@ class KometaPage {
                 });
                 pick.append(data.themes.length ? list : h('p', { class: 'kt-muted', text: 'This entry lists no themes yet.' }), h('div', { class: 'kt-row-actions' }, use, h('a', { class: 'kt-btn kt-btn--quiet', href: anime.link, target: '_blank', rel: 'noopener' }, icon('link'), 'Open on animethemes.moe')));
             } catch (error) {
-                clear(pick).appendChild(h('p', { class: 'kt-muted', text: error.message }));
+                // Opening it again asks again.
+                clear(pick).appendChild(h('p', { class: 'kt-problem', text: error.message }));
+                const failed = pick;
+                pick = null;
+                toggle.addEventListener('click', () => failed.remove(), { once: true });
             }
         });
         return row;
@@ -1227,42 +1519,86 @@ class KometaPage {
             const svg = button.querySelector('svg');
             if (svg) svg.replaceWith(icon(playing ? 'pause' : 'play'));
         }
-        if (error) this.say(error);
+        if (error) this.fail(new Error(error));
     }
 
     /* ---------- activity ---------- */
 
     async renderActivity() {
         const panel = this.panel;
+        const shownFor = this.shownFor;
         const holder = h('div', { 'aria-busy': 'true' }, h('div', { class: 'kt-skel' }), h('div', { class: 'kt-skel' }));
         panel.appendChild(holder);
+        let entries;
         try {
-            const entries = await api('GET', 'Activity', { query: { limit: 150 } });
-            holder.replaceWith(entries.length
-                ? this.activityList(entries, true)
-                : this.emptyState('Nothing has happened yet', 'Downloads, matches and problems show up here as KometaThemes works.', null));
+            entries = await api('GET', 'Activity', { query: { limit: 500 } });
         } catch (error) {
-            holder.replaceWith(this.note('error', 'The activity could not be loaded', error.message));
+            if (shownFor !== this.shownFor) return;
+            holder.replaceWith(this.note('error', 'The activity could not be loaded', error.message, [h('button', { class: 'kt-btn', type: 'button', on: { click: () => this.renderPanel() } }, 'Try again')]));
+            return;
         }
+        if (shownFor !== this.shownFor) return;
+        if (!entries.length) {
+            holder.replaceWith(this.emptyState('Nothing has happened yet', 'Downloads, matches and problems show up here as KometaThemes works.', null));
+            return;
+        }
+
+        const kinds = {
+            all: ['All', () => true],
+            files: ['Files', (entry) => ['Downloaded', 'Imported', 'Renamed', 'Removed'].includes(entry.kind)],
+            problems: ['Problems', (entry) => ['Failed', 'NotFound'].includes(entry.kind)]
+        };
+        const body = h('div');
+        const show = () => {
+            clear(body);
+            const chosen = entries.filter(kinds[this.state.activityFilter][1]);
+            if (!chosen.length) {
+                body.appendChild(h('p', { class: 'kt-empty', text: this.state.activityFilter === 'problems' ? 'No problems. Good.' : 'No files were changed.' }));
+                return;
+            }
+            const days = new Map();
+            for (const entry of chosen) {
+                const day = dayName(entry.timeUtc);
+                if (!days.has(day)) days.set(day, []);
+                days.get(day).push(entry);
+            }
+            for (const [day, list] of days) body.append(h('h3', { class: 'kt-day', text: day }), this.activityList(list, true));
+        };
+        const chips = h('div', { class: 'kt-filters', role: 'group', 'aria-label': 'Show' });
+        for (const [id, [label, test]] of Object.entries(kinds)) {
+            chips.appendChild(h('button', {
+                class: 'kt-chip',
+                type: 'button',
+                'aria-pressed': String(this.state.activityFilter === id),
+                on: { click: (event) => {
+                    this.state.activityFilter = id;
+                    for (const chip of chips.children) chip.setAttribute('aria-pressed', String(chip === event.currentTarget));
+                    show();
+                } }
+            }, label, h('b', { text: entries.filter(test).length.toLocaleString('en') })));
+        }
+        show();
+        holder.replaceWith(chips, body);
     }
 
-    activityList(entries, linkItems) {
-        const icons = { Downloaded: 'download', Removed: 'trash', Renamed: 'music', Matched: 'check', NotFound: 'warning', Failed: 'warning', Imported: 'add', Checked: 'history' };
+    activityList(entries, byDay) {
+        const kinds = {
+            Downloaded: ['download', 'Downloaded'], Removed: ['trash', 'Removed'], Renamed: ['music', 'Renamed'], Matched: ['check', 'Matched'],
+            NotFound: ['warning', 'Not found'], Failed: ['warning', 'Problem'], Imported: ['add', 'Imported'], Checked: ['history', 'Check']
+        };
         const list = h('ol', { class: 'kt-activity' });
         for (const entry of entries) {
+            const [sign, meaning] = kinds[entry.kind] || ['info', entry.kind];
             const who = entry.itemName
-                ? linkItems && entry.itemId
-                    ? h('button', { class: 'kt-link', type: 'button', text: entry.itemName, on: { click: () => {
-                        this.state.tab = 'library';
-                        this.state.itemId = entry.itemId;
-                        this.render();
-                    } } })
-                    : h('b', { text: entry.itemName })
+                ? byDay && entry.itemId
+                    ? h('button', { class: 'kt-link', type: 'button', text: entry.itemName, dataset: { id: entry.itemId }, on: { click: () => this.openItem(entry.itemId, 'activity') } })
+                    : byDay ? h('b', { text: entry.itemName }) : null
                 : null;
+            const when = new Date(entry.timeUtc);
             list.appendChild(h('li', { class: `kt-act kt-act--${entry.kind}` },
-                icon(icons[entry.kind] || 'info'),
+                icon(sign, meaning),
                 h('div', {}, who, who ? h('br') : null, h('span', { class: who ? 'kt-muted' : '', text: entry.message })),
-                h('time', { datetime: entry.timeUtc, title: new Date(entry.timeUtc).toLocaleString(), text: ago(entry.timeUtc) })));
+                h('time', { datetime: entry.timeUtc, title: when.toLocaleString(), text: byDay ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ago(entry.timeUtc) })));
         }
         return list;
     }
@@ -1275,13 +1611,16 @@ class KometaPage {
 
     async renderSettings() {
         const panel = this.panel;
+        const shownFor = this.shownFor;
         if (!this.state.settings) {
             panel.appendChild(h('div', { class: 'kt-skel' }));
             try {
                 const settings = await api('GET', 'Settings');
+                if (shownFor !== this.shownFor) return;
                 this.state.settings = settings;
                 this.state.savedSettings = JSON.parse(JSON.stringify(settings));
             } catch (error) {
+                if (shownFor !== this.shownFor) return;
                 clear(panel).appendChild(this.note('error', 'Settings could not be loaded', error.message, [h('button', { class: 'kt-btn', type: 'button', on: { click: () => this.renderPanel() } }, 'Try again')]));
                 return;
             }
@@ -1292,7 +1631,9 @@ class KometaPage {
         const form = h('form', { class: 'kt-form', novalidate: true });
         const savebar = h('div', { class: 'kt-savebar', hidden: true });
         const changed = () => {
-            savebar.hidden = !this.settingsDirty();
+            const dirty = this.settingsDirty();
+            if (dirty) clear(savebar).append(h('p', { text: 'You have unsaved changes.' }), discard, save);
+            savebar.hidden = !dirty;
         };
         form.addEventListener('input', changed);
         form.addEventListener('change', changed);
@@ -1308,20 +1649,41 @@ class KometaPage {
         const discard = h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => {
             this.state.settings = JSON.parse(JSON.stringify(this.state.savedSettings));
             this.renderPanel();
+            this.tabs.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
         } } }, 'Discard changes');
-        savebar.append(h('p', { text: 'You have unsaved changes.' }), discard, save);
         form.appendChild(savebar);
         form.addEventListener('submit', async (event) => {
             event.preventDefault();
             if (!s.libraryIds.length && !window.confirm('No library is selected, so KometaThemes will do nothing. Save anyway?')) return;
             const saved = await this.busy(save, () => api('POST', 'Settings', { body: s }));
             if (!saved) return;
-            this.state.settings = saved;
-            this.state.savedSettings = JSON.parse(JSON.stringify(saved));
+            // Into the same object: every control on the page writes to it. With a new one, the next change
+            // was written to the old settings, and no longer offered to be saved.
+            const { audio, video, ...rest } = saved;
+            Object.assign(s, rest);
+            Object.assign(s.audio, audio);
+            Object.assign(s.video, video);
+            this.state.savedSettings = JSON.parse(JSON.stringify(s));
             this.state.library = null;
-            this.state.overview = await api('GET', 'State').catch(() => this.state.overview);
-            savebar.hidden = true;
-            this.say('Settings saved. They apply from the next check.');
+            const text = 'Settings saved. They apply from the next check.';
+            const check = h('button', { class: 'kt-btn', type: 'button', on: { click: async () => {
+                await this.startCheck(check, false);
+                savebar.hidden = true;
+                this.header.querySelector('button').focus();
+            } } }, icon('refresh'), 'Check now');
+            const later = h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => {
+                savebar.hidden = true;
+                this.tabs.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
+            } } }, 'Later');
+            clear(savebar).append(h('p', { text }), later, check);
+            check.focus({ preventScroll: true });
+            this.announce(text);
+            const overview = await api('GET', 'State').catch(() => null);
+            if (!overview) return;
+            this.state.overview = overview;
+            this.renderHeader();
+            this.renderBanner();
+            this.updateTabs();
         });
         panel.appendChild(form);
     }
@@ -1347,8 +1709,7 @@ class KometaPage {
     downloadSection(s) {
         const perSeason = this.checkbox('Each season gets its own themes', s.perSeason, (v) => { s.perSeason = v; },
             'A later season is matched to its own entry among those animethemes.moe groups with the series, by premiere date and number of episodes; AniList confirms sequels when it is reachable. When the match is not certain, the season plays the series themes.');
-        const max = h('input', { class: 'kt-input kt-number', type: 'number', min: '1', max: '50', value: String(s.maxPerFolder) });
-        max.addEventListener('input', () => { s.maxPerFolder = clamp(Number(max.value), 1, 50); });
+        const max = this.numberInput(s, 'maxPerFolder', 1, 50);
         return h('fieldset', { class: 'kt-section' },
             h('legend', { text: 'What to download' }),
             h('p', { text: 'Jellyfin plays these on the series, season and movie pages, when theme songs or theme videos are turned on in the user’s Display settings.' }),
@@ -1358,11 +1719,24 @@ class KometaPage {
             this.field('Most openings and most endings per folder', max, 'Counted separately for openings and endings, and for songs and videos. A long series keeps its first ones.'));
     }
 
-    mediaGroup(m, title, help, isVideo) {
-        const group = h('div', { class: 'kt-group', dataset: { off: String(!m.enabled) } });
+    /* A number is read while it is typed, and the box shows the accepted one when it is left. */
+    numberInput(target, key, min, max) {
+        const input = h('input', { class: 'kt-input kt-number', type: 'number', inputmode: 'numeric', min: String(min), max: String(max), value: String(target[key]) });
+        input.addEventListener('input', () => {
+            if (input.value !== '') target[key] = clamp(Number(input.value), min, max);
+        });
+        input.addEventListener('change', () => { input.value = String(target[key]); });
+        return input;
+    }
+
+    mediaGroup(m, title, help, isVideo, changed) {
+        const group = h('div', { class: 'kt-group' });
+        // Inert, not only dimmed: the keyboard skips the choices of a kind that is turned off.
+        const choices = h('div', { class: 'kt-group-choices', inert: !m.enabled });
         const enabled = this.checkbox(title, m.enabled, (v) => {
             m.enabled = v;
-            group.dataset.off = String(!v);
+            choices.inert = !v;
+            if (changed) changed();
         }, help);
         const name = `kt-amount-${isVideo ? 'video' : 'audio'}`;
         const one = h('input', { type: 'radio', name, value: 'one', checked: m.amount === 'one' });
@@ -1376,8 +1750,8 @@ class KometaPage {
             out.textContent = `${m.volume}%`;
         });
 
-        group.append(...[
-            enabled,
+        group.append(enabled, choices);
+        choices.append(...[
             h('div', { class: 'kt-inline', role: 'group', 'aria-label': `${title}: which themes` },
                 this.inlineCheck('Openings', m.openings, (v) => { m.openings = v; }),
                 this.inlineCheck('Endings', m.endings, (v) => { m.endings = v; })),
@@ -1439,16 +1813,12 @@ class KometaPage {
             thresholdOut.textContent = `${s.titleThreshold}%`;
         });
 
-        const number = (key, min, max) => {
-            const input = h('input', { class: 'kt-input kt-number', type: 'number', min: String(min), max: String(max), value: String(s[key]) });
-            input.addEventListener('input', () => { s[key] = clamp(Number(input.value), min, max); });
-            return input;
-        };
+        const number = (key, min, max) => this.numberInput(s, key, min, max);
 
         const clearCache = h('button', { class: 'kt-btn kt-btn--ghost', type: 'button' }, 'Forget lookups and retry everything');
         clearCache.addEventListener('click', () => this.confirmButton(clearCache, 'Forget all lookups?', async () => {
-            await this.busy(clearCache, () => api('POST', 'Cache/Clear'));
-            this.say('Lookups forgotten. The next check asks animethemes.moe and AniList again for every anime.');
+            const done = await this.busy(clearCache, () => api('POST', 'Cache/Clear').then(() => true));
+            if (done) this.say('Lookups forgotten. The next check asks animethemes.moe and AniList again for every anime.');
         }));
 
         return h('details', { class: 'kt-fold' },
@@ -1504,22 +1874,24 @@ class KometaPage {
         const step = this.state.setupStep;
         const names = ['Libraries', 'What to download', 'Start'];
         const box = h('section', { class: 'kt-setup', 'aria-labelledby': 'kt-setup-title' });
-        box.appendChild(h('h3', { id: 'kt-setup-title', text: 'Set up KometaThemes', style: 'font-size:1.3em' }));
+        box.appendChild(h('h3', { id: 'kt-setup-title', tabindex: '-1', text: 'Set up KometaThemes', style: 'font-size:1.3em' }));
         box.appendChild(h('ol', { class: 'kt-steps', 'aria-label': 'Setup steps' }, names.map((name, index) => h('li', { 'aria-current': index === step ? 'step' : null, text: name }))));
 
         const next = h('button', { class: 'kt-btn', type: 'button' }, step === 2 ? 'Save and start the first check' : 'Continue');
-        const back = step > 0 ? h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => { this.state.setupStep--; this.render(); } } }, 'Back') : null;
+        const back = step > 0 ? h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => this.setupGo(step - 1) } }, 'Back') : null;
 
         if (step === 0) {
             box.appendChild(this.librariesSection(s, () => { next.disabled = !s.libraryIds.length; }));
             next.disabled = !s.libraryIds.length;
-            next.addEventListener('click', () => { this.state.setupStep = 1; this.render(); });
+            next.addEventListener('click', () => this.setupGo(1));
         } else if (step === 1) {
+            const changed = () => { next.disabled = !s.audio.enabled && !s.video.enabled; };
+            changed();
             box.appendChild(h('div', { class: 'kt-form' },
-                this.mediaGroup(s.audio, 'Theme songs', 'Openings and endings as MP3, played on the anime’s page.', false),
-                this.mediaGroup(s.video, 'Theme videos', 'The video version, for clients that show theme videos. Larger files.', true),
+                this.mediaGroup(s.audio, 'Theme songs', 'Openings and endings as MP3, played on the anime’s page.', false, changed),
+                this.mediaGroup(s.video, 'Theme videos', 'The video version, for clients that show theme videos. Larger files.', true, changed),
                 this.checkbox('Each season gets its own themes', s.perSeason, (v) => { s.perSeason = v; }, 'Later seasons are matched to their own entries on animethemes.moe.')));
-            next.addEventListener('click', () => { this.state.setupStep = 2; this.render(); });
+            next.addEventListener('click', () => this.setupGo(2));
         } else {
             const libs = this.state.overview.libraries.filter((library) => s.libraryIds.includes(library.id)).map((library) => library.name);
             const what = [s.audio.enabled ? `songs (${s.audio.amount === 'one' ? 'main theme' : 'every theme'})` : null, s.video.enabled ? `videos (${s.video.amount === 'one' ? 'main theme' : 'every theme'})` : null].filter(Boolean);
@@ -1534,20 +1906,29 @@ class KometaPage {
         this.root.appendChild(box);
     }
 
+    async setupGo(step) {
+        this.state.setupStep = step;
+        clear(this.root).append(this.header, this.status, this.banner);
+        await this.renderSetup();
+        const title = this.root.querySelector('#kt-setup-title');
+        if (title) title.focus();
+    }
+
     async finishSetup(button) {
-        const ok = await this.busy(button, async () => {
+        const saved = await this.busy(button, async () => {
             await api('POST', 'Settings', { body: this.state.setupDraft });
             await api('POST', 'Setup/Complete');
-            await api('POST', 'Check', { body: { retryProblems: false } });
             return true;
         });
-        if (!ok) return;
+        if (!saved) return;
+        // From here the setup is done, whatever happens to the first check.
+        const problem = await api('POST', 'Check', { body: { retryProblems: false } }).then(() => null, (error) => error);
         this.state.setupDraft = null;
         this.state.setupStep = 0;
-        await this.loadOverview();
         this.state.tab = 'library';
-        this.render();
-        this.say('All set. The first check is running.');
+        await this.start();
+        if (problem && problem.status !== 409) this.fail(problem);
+        else this.say('All set. The first check is running.');
     }
 }
 
@@ -1572,19 +1953,53 @@ function inheritWhy(match) {
     return detail ? capitalize(detail) + '.' : null;
 }
 
+/* "no entry on animethemes.moe" becomes a sentence, whether or not it already ends like one. */
+function sentence(text) {
+    const trimmed = (text || '').trim();
+    // The site writes its name in lower case.
+    const start = trimmed.startsWith('animethemes.moe') ? trimmed : capitalize(trimmed);
+    return start && start + (/[.!?…]$/.test(start) ? '' : '.');
+}
+
+function nextTry(iso) {
+    if (!iso) return '';
+    return new Date(iso).getTime() - Date.now() < 60000 ? 'The next check tries it again.' : `Tried again ${ago(iso)}, or when you press Check again.`;
+}
+
+/* For searching: no accents, no case, no punctuation. "pokemon" finds "Pokémon". */
+function fold(text) {
+    return (text || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function isThere(theme) {
+    return theme.audio.wanted || theme.video.wanted || Boolean(theme.audio.covered || theme.video.covered);
+}
+
+const longDay = new Intl.DateTimeFormat('en', { weekday: 'long', day: 'numeric', month: 'long' });
+
+function dayName(iso) {
+    const midnight = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const day = new Date(iso);
+    const days = Math.round((midnight(new Date()) - midnight(day)) / 86400000);
+    return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : longDay.format(day);
+}
+
 function clamp(value, min, max) {
     return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : min;
 }
 
 function episodesText(ranges) {
-    const text = ranges.map(([start, end]) => (start === end ? String(start) : `${start}–${end}`)).join(', ');
+    if (ranges.length === 1 && ranges[0][1] === null) return `Episodes ${ranges[0][0]} onwards`;
+    const text = ranges.map(([start, end]) => (end === null ? `${start} onwards` : start === end ? String(start) : `${start}–${end}`)).join(', ');
     return (ranges.length === 1 && ranges[0][0] === ranges[0][1] ? 'Episode ' : 'Episodes ') + text;
 }
 
 function formatSize(bytes) {
     if (!bytes) return '';
-    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    const mega = bytes / (1024 * 1024);
+    if (mega < 1) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    if (mega < 1000) return `${mega.toFixed(mega < 100 ? 1 : 0)} MB`;
+    return `${(mega / 1024).toFixed(1)} GB`;
 }
 
 function describeLibrary(type) {

@@ -33,7 +33,11 @@ public sealed record SeasonInfo(Guid SeasonId, LibrarySeason Info, bool HasFolde
 /// <param name="Root">What the series folder holds.</param>
 /// <param name="Seasons">What each season holds, by season ID.</param>
 /// <param name="Franchise">The franchise the seasons were matched against, for the page.</param>
-public sealed record SeasonPlan(Resolution Root, IReadOnlyDictionary<Guid, Resolution> Seasons, IReadOnlyList<FranchiseEntry> Franchise);
+public sealed record SeasonPlan(Resolution Root, IReadOnlyDictionary<Guid, Resolution> Seasons, IReadOnlyList<FranchiseEntry> Franchise)
+{
+    /// <summary>Gets a value indicating whether the seasons could not be looked up, so no folder may change.</summary>
+    public bool Incomplete { get; init; }
+}
 
 /// <summary>
 /// Finds the anime entry of each season of a series, from the series' franchise on animethemes.moe,
@@ -106,12 +110,23 @@ public sealed class SeasonResolver
                 catch (HttpRequestException ex)
                 {
                     _logger.LogWarning(ex, "Could not read the entry chosen for season {Number} of {Name}", season.Info.Number, series.Name);
-                    result[season.SeasonId] = Resolution.Without(MatchState.Unavailable, "animethemes.moe could not be reached");
+                    result[season.SeasonId] = Unreachable();
                     continue;
                 }
             }
 
             automatic.Add(season);
+        }
+
+        // An outage says nothing about the seasons: their folders stay as they are.
+        if (seriesResolution.State == MatchState.Unavailable)
+        {
+            foreach (var season in automatic)
+            {
+                result[season.SeasonId] = Unreachable();
+            }
+
+            return new SeasonPlan(seriesResolution, result, []);
         }
 
         var inherit = (string?)null;
@@ -156,8 +171,8 @@ public sealed class SeasonResolver
             matches = SeasonMatcher.Align(library.Select(s => s.Info).ToList(), franchise.Entries, root.Id);
 
             // AniList confirms sequels and knows exact episode counts: asked only when animethemes.moe
-            // alone leaves a season open, because its budget is small and it is often switched off.
-            if (franchise.Entries.Count > 1 && matches.Any(m => !m.Matched))
+            // alone leaves a season open, or gives one the first of several parts only, because its budget is small and it is often switched off.
+            if (franchise.Entries.Count > 1 && matches.Any(m => !m.Matched || MissesParts(library, m, matches, franchise.Entries, root.Id)))
             {
                 var enriched = await LoadFranchiseAsync(root, series, library, withAniList: true, cancellationToken).ConfigureAwait(false);
                 if (enriched.UsedAniList)
@@ -166,16 +181,26 @@ public sealed class SeasonResolver
                     matches = SeasonMatcher.Align(library.Select(s => s.Info).ToList(), franchise.Entries, root.Id);
                 }
             }
+
+            // A season in several parts can end years after it began, past the years the themes were read for.
+            var known = franchise.Details;
+            var missing = matches.SelectMany(m => m.EntryIds).Where(id => !known.ContainsKey(id)).Distinct().ToList();
+            if (missing.Count > 0)
+            {
+                var more = await _animes.GetAnimeAsync(missing, cancellationToken).ConfigureAwait(false);
+                franchise = franchise with { Details = known.Concat(more).ToDictionary(pair => pair.Key, pair => pair.Value) };
+            }
         }
         catch (HttpRequestException ex)
         {
             _logger.LogWarning(ex, "Could not match the seasons of {Name}", series.Name);
             foreach (var season in automatic)
             {
-                result[season.SeasonId] = Resolution.Without(MatchState.Unavailable, "animethemes.moe could not be reached");
+                result[season.SeasonId] = Unreachable();
             }
 
-            return new SeasonPlan(seriesResolution, result, []);
+            // The series folder waits too: which episodes of a long entry it holds depends on the seasons.
+            return new SeasonPlan(seriesResolution, result, []) { Incomplete = true };
         }
 
         var byNumber = matches.ToDictionary(m => m.SeasonNumber);
@@ -401,18 +426,61 @@ public sealed class SeasonResolver
             var chain = await _aniList.GetSequelChainAsync(aniListId, MaxSequels, cancellationToken).ConfigureAwait(false);
             if (chain.Count > 0)
             {
-                _cache.SetText(key, JsonSerializer.Serialize(chain, CacheJson));
+                var text = JsonSerializer.Serialize(chain, CacheJson);
+                _cache.SetText(key, text);
+                _cache.SetText(KnownSequelsKey(aniListId), text, keep: true);
             }
 
             return chain;
         }
         catch (HttpRequestException ex)
         {
-            // AniList is an extra: without it the seasons are matched from animethemes.moe alone.
+            // AniList is an extra: without it the seasons are matched from animethemes.moe alone. But a
+            // season it helped to match would lose its themes, so its last answer still counts.
             _logger.LogDebug(ex, "AniList sequels of {Id} not available", aniListId);
+            return LastKnownSequels(aniListId);
+        }
+    }
+
+    private List<AniListSeason> LastKnownSequels(int aniListId)
+    {
+        if (!_cache.TryGetText(KnownSequelsKey(aniListId), out var json) || json == null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<AniListSeason>>(json, CacheJson) ?? [];
+        }
+        catch (JsonException)
+        {
+            _cache.Remove(KnownSequelsKey(aniListId));
             return [];
         }
     }
+
+    /// <summary>
+    /// Whether a season has more episodes than its entry lists, while an entry named after that one
+    /// ("Show 2" and "Show 2: Part Two") was left out. Their exact episode counts then decide.
+    /// </summary>
+    private static bool MissesParts(IReadOnlyList<SeasonInfo> library, SeasonMatch match, IReadOnlyList<SeasonMatch> matches, IReadOnlyList<FranchiseEntry> entries, int rootId)
+    {
+        if (!match.Matched
+            || match.Window != null
+            || match.EntryIds[0] == rootId
+            || library.FirstOrDefault(s => s.Info.Number == match.SeasonNumber) is not { } season
+            || entries.FirstOrDefault(e => e.Id == match.EntryIds[0]) is not { Name.Length: > 0 } first)
+        {
+            return false;
+        }
+
+        var listed = entries.Where(e => match.EntryIds.Contains(e.Id)).Sum(e => e.Episodes ?? 0);
+        return season.Info.EpisodeCount > listed + 2
+            && entries.Any(e => e.Name.StartsWith(first.Name, StringComparison.OrdinalIgnoreCase) && !matches.Any(m => m.EntryIds.Contains(e.Id)));
+    }
+
+    private static Resolution Unreachable() => Resolution.Without(MatchState.Unavailable, "animethemes.moe could not be reached");
 
     private static int? QuarterMonth(string? season) => season?.ToUpperInvariant() switch
     {
@@ -431,6 +499,8 @@ public sealed class SeasonResolver
     private static string SeriesKey(string slug) => "series:" + slug.Trim().ToLowerInvariant();
 
     private static string SequelsKey(int aniListId) => "anilist-sequels:" + aniListId.ToString(CultureInfo.InvariantCulture);
+
+    private static string KnownSequelsKey(int aniListId) => "anilist-sequels-known:" + aniListId.ToString(CultureInfo.InvariantCulture);
 
     private sealed record Franchise(IReadOnlyList<FranchiseEntry> Entries, IReadOnlyDictionary<int, Anime> Details, bool UsedAniList);
 }

@@ -20,8 +20,13 @@ namespace Jellyfin.Plugin.KometaThemes.Http;
 /// caller always gets an <see cref="HttpRequestException"/>.
 /// </para>
 /// <para>
-/// The time limit covers the response headers. Streaming callers (theme downloads) read the body
-/// under their own deadline.
+/// Waiting for the request budget comes before the time limit starts. It used to count towards it, so
+/// at a low request rate a request could time out without having been sent.
+/// </para>
+/// <para>
+/// With <see cref="BodyLimit"/> set, an attempt includes the body, which is then in memory: a body
+/// that stalls or breaks is retried like a missing answer. Without it the time limit covers the
+/// headers only, and streaming callers (theme downloads) read the body under their own deadline.
 /// </para>
 /// </remarks>
 public sealed class RetryHandler : DelegatingHandler
@@ -49,6 +54,12 @@ public sealed class RetryHandler : DelegatingHandler
     /// <summary>Gets or sets the longest delay honoured from a Retry-After header.</summary>
     public TimeSpan MaxDelay { get; set; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>Gets or sets the request budget every attempt waits for, retries included; null for none.</summary>
+    public ApiThrottle? Throttle { get; set; }
+
+    /// <summary>Gets or sets the largest body read as part of an attempt, in bytes; null leaves the body to the caller.</summary>
+    public long? BodyLimit { get; set; }
+
     /// <summary>
     /// Tells whether a status code is worth retrying.
     /// </summary>
@@ -66,6 +77,11 @@ public sealed class RetryHandler : DelegatingHandler
         {
             HttpResponseMessage? response = null;
             HttpRequestException? failure = null;
+            if (Throttle != null)
+            {
+                await Throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             using (var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 attemptCts.CancelAfter(AttemptTimeout);
@@ -74,17 +90,26 @@ public sealed class RetryHandler : DelegatingHandler
                     response = await base.SendAsync(request, attemptCts.Token).ConfigureAwait(false);
                     if (!IsTransient(response.StatusCode) || attempt >= MaxRetries)
                     {
+                        if (BodyLimit is { } limit)
+                        {
+                            await response.Content.LoadIntoBufferAsync(limit, attemptCts.Token).ConfigureAwait(false);
+                        }
+
                         return response;
                     }
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
+                    response?.Dispose();
+                    response = null;
                     failure = new HttpRequestException(string.Create(
                         CultureInfo.InvariantCulture,
                         $"{request.RequestUri?.Host} did not answer within {AttemptTimeout.TotalSeconds:0} seconds."));
                 }
                 catch (HttpRequestException ex)
                 {
+                    response?.Dispose();
+                    response = null;
                     failure = ex;
                 }
             }

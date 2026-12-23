@@ -4,6 +4,8 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.KometaThemes.AnimeThemes;
+using Jellyfin.Plugin.KometaThemes.Api;
 using Jellyfin.Plugin.KometaThemes.Configuration;
 using Jellyfin.Plugin.KometaThemes.Library;
 using Jellyfin.Plugin.KometaThemes.Resolving;
@@ -42,6 +44,9 @@ public sealed record ItemReport(Resolution Resolution, FolderResult? Root, IRead
     /// <summary>Gets files that failed in all folders.</summary>
     public int Failed => (Root?.Failed ?? 0) + Seasons.Sum(s => s.Result?.Failed ?? 0);
 
+    /// <summary>Gets a value indicating whether animethemes.moe did not answer for some of its folders, which were left as they are.</summary>
+    public bool Unavailable => Resolution.State == MatchState.Unavailable || Seasons.Any(s => s.Resolution.State == MatchState.Unavailable);
+
     /// <summary>Gets every error message.</summary>
     public IEnumerable<string> Errors => (Root?.Errors ?? []).Concat(Seasons.SelectMany(s => s.Result?.Errors ?? []));
 }
@@ -51,6 +56,8 @@ public sealed record ItemReport(Resolution Resolution, FolderResult? Root, IRead
 /// </summary>
 public sealed class ItemProcessor
 {
+    private readonly AnimeThemesClient _client;
+    private readonly FolderStateStore _store;
     private readonly ItemTargetFinder _targets;
     private readonly AnimeResolver _resolver;
     private readonly SeasonResolver _seasons;
@@ -64,6 +71,8 @@ public sealed class ItemProcessor
     /// <summary>
     /// Initializes a new instance of the <see cref="ItemProcessor"/> class.
     /// </summary>
+    /// <param name="client">animethemes.moe client.</param>
+    /// <param name="store">State file store.</param>
     /// <param name="targets">Target finder.</param>
     /// <param name="resolver">Anime resolver.</param>
     /// <param name="seasons">Season resolver.</param>
@@ -74,6 +83,8 @@ public sealed class ItemProcessor
     /// <param name="index">Library summary index.</param>
     /// <param name="logger">Logger.</param>
     public ItemProcessor(
+        AnimeThemesClient client,
+        FolderStateStore store,
         ItemTargetFinder targets,
         AnimeResolver resolver,
         SeasonResolver seasons,
@@ -84,6 +95,8 @@ public sealed class ItemProcessor
         LibraryIndex index,
         ILogger<ItemProcessor> logger)
     {
+        _client = client;
+        _store = store;
         _targets = targets;
         _resolver = resolver;
         _seasons = seasons;
@@ -107,6 +120,41 @@ public sealed class ItemProcessor
     {
         var resolutions = await _resolver.ResolveAsync([owner], config, cancellationToken).ConfigureAwait(false);
         return await ProcessAsync(owner, resolutions[owner.Id], config, redownload, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Processes one item with fresh answers: its IDs and titles, its franchise and the songs of every
+    /// entry its folders hold are asked again, so what animethemes.moe added today is seen today.
+    /// </summary>
+    /// <param name="owner">Series or movie.</param>
+    /// <param name="config">Settings.</param>
+    /// <param name="redownload">Whether to download every wanted file again.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The report.</returns>
+    /// <exception cref="System.Net.Http.HttpRequestException">animethemes.moe does not answer; nothing was forgotten or changed.</exception>
+    public async Task<ItemReport> RefreshAsync(BaseItem owner, PluginConfiguration config, bool redownload, CancellationToken cancellationToken)
+    {
+        // First of all: forgetting what is known during an outage would leave the page with nothing.
+        await _client.PingAsync(cancellationToken).ConfigureAwait(false);
+
+        _resolver.Forget(owner);
+        var targets = _targets.For(owner);
+        var entries = new HashSet<int>();
+        foreach (var folder in targets.Seasons.Select(s => s.Folder).Append(targets.Root).OfType<ThemeFolder>())
+        {
+            entries.UnionWith((await _store.PeekAsync(folder.Folder, cancellationToken).ConfigureAwait(false)).AnimeIds);
+        }
+
+        var resolution = (await _resolver.ResolveAsync([owner], config, cancellationToken).ConfigureAwait(false))[owner.Id];
+        if (resolution.State == MatchState.Matched)
+        {
+            var root = resolution.Animes[0];
+            entries.Add(root.Id);
+            _seasons.Forget(root, root.GetExternalId(Sites.AniList));
+        }
+
+        _resolver.ForgetAnime(entries);
+        return await ProcessAsync(owner, config, redownload, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -150,13 +198,19 @@ public sealed class ItemProcessor
                     _activity.Add(ActivityKind.NotFound, owner.Id, owner.Name, "No match on animethemes.moe. Find it by hand from its page.");
                 }
 
-                return new ItemReport(resolution, null, [], resolution.Method);
+                return await ProcessChosenSeasonsAsync(owner, resolution, config, redownload, cancellationToken).ConfigureAwait(false);
         }
 
         var targets = _targets.For(owner);
         var plan = targets.AllSeasons.Count > 0
             ? await _seasons.ResolveAsync(owner, resolution, targets.AllSeasons, config, cancellationToken).ConfigureAwait(false)
             : new SeasonPlan(resolution, new Dictionary<Guid, Resolution>(), []);
+
+        if (plan.Incomplete)
+        {
+            var waiting = targets.Seasons.Select(s => new SeasonReport(s.Info.Number, plan.Seasons.GetValueOrDefault(s.Season.Id) ?? Resolution.Without(MatchState.Unavailable, "animethemes.moe could not be reached"), null)).ToList();
+            return new ItemReport(Resolution.Without(MatchState.Unavailable, "animethemes.moe could not be reached"), null, waiting, "animethemes.moe could not be reached");
+        }
 
         FolderResult? root = null;
         if (targets.Root != null)
@@ -197,15 +251,100 @@ public sealed class ItemProcessor
         return report;
     }
 
+    /// <summary>
+    /// Processes one item after the owner removed the match they had chosen for one of its folders. When
+    /// nothing takes its place, the themes of that match go too: they were of the wrong anime.
+    /// </summary>
+    /// <param name="owner">Series or movie.</param>
+    /// <param name="itemId">The series, season or movie whose match was removed.</param>
+    /// <param name="config">Settings.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The report.</returns>
+    public async Task<ItemReport> UnmatchAsync(BaseItem owner, Guid itemId, PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(config);
+
+        var resolution = (await _resolver.ResolveAsync([owner], config, cancellationToken).ConfigureAwait(false))[owner.Id];
+        if (resolution.State == MatchState.NotFound)
+        {
+            var targets = _targets.For(owner);
+            var folders = targets.Seasons
+                .Where(s => (itemId == owner.Id || itemId == s.Season.Id) && config.FindBinding(s.Season.Id) == null)
+                .Select(s => ((BaseItem)s.Season, s.Folder))
+                .ToList();
+            if (itemId == owner.Id && targets.Root != null)
+            {
+                folders.Add((owner, targets.Root));
+            }
+
+            var deleted = 0;
+            foreach (var (item, folder) in folders)
+            {
+                var result = await _installer.ApplyAsync(folder, [], null, config, false, cancellationToken).ConfigureAwait(false);
+                deleted += result.Deleted;
+                if (result.Changed)
+                {
+                    await _refresher.RefreshAsync(item, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            if (deleted > 0)
+            {
+                _activity.Add(ActivityKind.Removed, owner.Id, owner.Name, $"Removed {ActivityLog.Files(deleted)} of the match you took away");
+            }
+        }
+
+        return await ProcessAsync(owner, resolution, config, false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A series without a match: only the seasons the owner matched by hand get themes. The other folders
+    /// stay as they are.
+    /// </summary>
+    private async Task<ItemReport> ProcessChosenSeasonsAsync(BaseItem owner, Resolution resolution, PluginConfiguration config, bool redownload, CancellationToken cancellationToken)
+    {
+        var reports = new List<SeasonReport>();
+        var targets = _targets.For(owner);
+        if (targets.Seasons.Any(s => config.FindBinding(s.Season.Id) != null))
+        {
+            var plan = await _seasons.ResolveAsync(owner, resolution, targets.AllSeasons, config, cancellationToken).ConfigureAwait(false);
+            foreach (var season in targets.Seasons)
+            {
+                if (plan.Seasons.GetValueOrDefault(season.Season.Id) is not { State: MatchState.Matched or MatchState.Unavailable } chosen)
+                {
+                    continue;
+                }
+
+                var result = chosen.State == MatchState.Matched
+                    ? await _installer.ApplyAsync(season.Folder, chosen.Animes, chosen.Window, config, redownload, cancellationToken).ConfigureAwait(false)
+                    : null;
+                reports.Add(new SeasonReport(season.Info.Number, chosen, result));
+                if (result?.Changed == true)
+                {
+                    await _refresher.RefreshAsync(season.Season, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        var report = new ItemReport(resolution, null, reports, resolution.Method);
+        if (reports.Count > 0)
+        {
+            Record(owner, report);
+        }
+
+        return report;
+    }
+
     private void Record(BaseItem owner, ItemReport report)
     {
         if (report.Failed > 0)
         {
             var errors = string.Join("; ", report.Errors.Take(3));
             _problems.Record(owner, ProblemKind.DownloadFailed, errors);
-            _activity.Add(ActivityKind.Failed, owner.Id, owner.Name, string.Create(CultureInfo.InvariantCulture, $"{report.Failed} file(s) could not be downloaded: {errors}"));
+            _activity.Add(ActivityKind.Failed, owner.Id, owner.Name, $"{ActivityLog.Files(report.Failed)} could not be downloaded: {errors}");
         }
-        else
+        else if (!report.Unavailable && report.Resolution.State == MatchState.Matched)
         {
             _problems.Remove(owner.Id);
         }
@@ -213,17 +352,17 @@ public sealed class ItemProcessor
         if (report.Downloaded > 0)
         {
             var names = (report.Root?.DownloadedNames ?? []).Concat(report.Seasons.SelectMany(s => s.Result?.DownloadedNames ?? [])).Distinct().Take(4).ToList();
-            _activity.Add(ActivityKind.Downloaded, owner.Id, owner.Name, string.Create(CultureInfo.InvariantCulture, $"Downloaded {report.Downloaded} file(s): {string.Join(", ", names)}"));
+            _activity.Add(ActivityKind.Downloaded, owner.Id, owner.Name, $"Downloaded {ActivityLog.Files(report.Downloaded)}: {string.Join(", ", names)}");
         }
 
         if (report.Renamed > 0)
         {
-            _activity.Add(ActivityKind.Renamed, owner.Id, owner.Name, string.Create(CultureInfo.InvariantCulture, $"Renamed {report.Renamed} file(s) after their songs"));
+            _activity.Add(ActivityKind.Renamed, owner.Id, owner.Name, $"Renamed {ActivityLog.Files(report.Renamed)} to match the songs");
         }
 
         if (report.Deleted > 0)
         {
-            _activity.Add(ActivityKind.Removed, owner.Id, owner.Name, string.Create(CultureInfo.InvariantCulture, $"Removed {report.Deleted} file(s) that no longer belong here"));
+            _activity.Add(ActivityKind.Removed, owner.Id, owner.Name, $"Removed {ActivityLog.Files(report.Deleted)} no longer needed");
         }
 
         _logger.LogInformation(

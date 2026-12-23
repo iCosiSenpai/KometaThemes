@@ -96,12 +96,14 @@ public static class ThemeCatalog
         var parts = (theme.Entries ?? [])
             .Select(entry => entry.Episodes?.Trim())
             .Where(text => !string.IsNullOrEmpty(text))
+            .Distinct(StringComparer.Ordinal)
             .ToList();
         return parts.Count == 0 ? null : string.Join(", ", parts);
     }
 
     /// <summary>
     /// Gets the last episode an entry's themes are listed for, a lower bound of its episode count.
+    /// A list without an end ("13-") counts for the episode it starts at.
     /// </summary>
     /// <param name="anime">The entry, with its themes.</param>
     /// <returns>The episode, or null when no theme lists episodes.</returns>
@@ -137,8 +139,50 @@ public static class ThemeCatalog
         var ranges = EpisodeRangeParser.Parse(EpisodesOf(theme));
         return ranges.Count == 0
             ? window.First <= 1
-            : ranges.Any(range => range.StartEpisode <= window.Last && range.EndEpisode >= window.First);
+            : ranges.Any(range => range.Overlaps(window));
     }
+
+    /// <summary>
+    /// Tells whether a file of a theme comes from a version the settings now refuse.
+    /// </summary>
+    /// <remarks>
+    /// Turning on "only creditless videos" used to change nothing for files already there: the theme was
+    /// still wanted, so its old file was kept. A file of a version animethemes.moe no longer lists, or
+    /// lists with a better sibling, is left alone: it is still the song, and replacing it would download
+    /// a library again for nothing.
+    /// </remarks>
+    /// <param name="theme">The theme.</param>
+    /// <param name="settings">Settings of the media type.</param>
+    /// <param name="media">The media type.</param>
+    /// <param name="sourceUrl">The link the file was downloaded from; empty when it was not recorded.</param>
+    /// <returns>True when the file should give way to an accepted version.</returns>
+    public static bool IsRefused(AnimeTheme theme, MediaTypeConfiguration settings, MediaType media, string? sourceUrl)
+    {
+        ArgumentNullException.ThrowIfNull(theme);
+        ArgumentNullException.ThrowIfNull(settings);
+        var name = FileNameOf(sourceUrl);
+        if (name.Length == 0)
+        {
+            return false;
+        }
+
+        var versions = (theme.Entries ?? [])
+            .SelectMany(entry => entry.Videos ?? [])
+            .Where(video => string.Equals(FileNameOf(media == MediaType.Audio ? video.Audio?.Link : video.Link), name, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return versions.Count > 0 && versions.All(video => !Accepts(settings, video));
+    }
+
+    private static string FileNameOf(string? link)
+        => link == null ? string.Empty : link[(link.LastIndexOf('/') + 1)..];
+
+    /// <summary>
+    /// Episode scenes over the song are skipped. A version that only fades into the episode is still the
+    /// song: it is used when there is no clean one.
+    /// </summary>
+    private static bool Accepts(MediaTypeConfiguration settings, Video video)
+        => !(settings.IgnoreOverlapping && video.Overlap == OverlapType.Over)
+            && !(settings.IgnoreThemesWithCredits && !video.Creditless);
 
     /// <summary>
     /// Scores a version: lower is better. Clean, creditless, no burned-in text, unspoiled, safe, good-source first.
@@ -226,19 +270,9 @@ public static class ThemeCatalog
                     continue;
                 }
 
-                if (settings != null)
+                if (settings != null && !Accepts(settings, video))
                 {
-                    // Episode scenes over the song are skipped. A version that only fades into the
-                    // episode is still the song: it is used when there is no clean one.
-                    if (settings.IgnoreOverlapping && video.Overlap == OverlapType.Over)
-                    {
-                        continue;
-                    }
-
-                    if (settings.IgnoreThemesWithCredits && !video.Creditless)
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
                 var penalty = Penalty(entry, video);

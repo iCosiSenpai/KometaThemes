@@ -35,11 +35,16 @@ public interface IResolutionCache
     /// <summary>Stores a text value.</summary>
     /// <param name="key">Cache key.</param>
     /// <param name="value">The value.</param>
-    void SetText(string key, string value);
+    /// <param name="keep">Whether the entry never expires: only clearing the cache removes it.</param>
+    void SetText(string key, string value, bool keep = false);
 
     /// <summary>Forgets one key.</summary>
     /// <param name="key">Cache key.</param>
     void Remove(string key);
+
+    /// <summary>Forgets every key that starts with a prefix.</summary>
+    /// <param name="prefix">The prefix, such as <c>title:</c>.</param>
+    void RemoveByPrefix(string prefix);
 
     /// <summary>Forgets everything.</summary>
     void Clear();

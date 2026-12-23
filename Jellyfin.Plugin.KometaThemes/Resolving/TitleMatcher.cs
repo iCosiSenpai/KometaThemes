@@ -303,6 +303,12 @@ public static partial class TitleMatcher
 
     private static int FormatPenalty(bool isMovie, string? format)
     {
+        // An entry without a format says nothing against either.
+        if (format == null)
+        {
+            return 0;
+        }
+
         // OVAs and specials sit between the two: some libraries file them as movies, some as series.
         if (format is "OVA" or "Special")
         {

@@ -7,10 +7,17 @@ using System.Text.RegularExpressions;
 namespace Jellyfin.Plugin.KometaThemes.Resolving;
 
 /// <summary>
-/// Reads the episode lists animethemes.moe writes, such as <c>1-12</c> or <c>2, 4-12</c>.
+/// Reads the episode lists animethemes.moe writes, such as <c>1-12</c>, <c>2, 4-12</c> or <c>13-</c>.
 /// </summary>
+/// <remarks>
+/// Of the 5,032 anime with themes, 485 have a list without an end: the theme goes on until the anime
+/// finishes. Until 2.2 those parts were dropped, so "1, 3-" read as episode 1 alone and a theme listed
+/// for "13-" had no episodes at all.
+/// </remarks>
 public static partial class EpisodeRangeParser
 {
+    private static readonly char[] Separators = [',', ';', '&'];
+
     /// <summary>
     /// Parses an episode list. Parts that are not a number or a range are skipped.
     /// </summary>
@@ -23,29 +30,43 @@ public static partial class EpisodeRangeParser
             return [];
         }
 
-        var ranges = new List<EpisodeRange>();
-        foreach (var part in episodes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var match = RangeRegex().Match(part);
-            if (!match.Success || !int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var start))
-            {
-                continue;
-            }
-
-            var end = start;
-            if (match.Groups[2].Success
-                && int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var last)
-                && last >= start)
-            {
-                end = last;
-            }
-
-            ranges.Add(new EpisodeRange(start, end));
-        }
-
-        return ranges.Distinct().ToList();
+        // "1-13. 15" is a comma typed as a full stop.
+        return episodes.Replace(". ", ", ", StringComparison.Ordinal)
+            .Split(Separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(ParsePart)
+            .OfType<EpisodeRange>()
+            .Distinct()
+            .ToList();
     }
 
-    [GeneratedRegex(@"^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$", RegexOptions.CultureInvariant)]
+    private static EpisodeRange? ParsePart(string part)
+    {
+        var match = RangeRegex().Match(part);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var first = Number(match.Groups["first"].Value);
+        var last = Number(match.Groups["last"].Value);
+        if (!match.Groups["dash"].Success)
+        {
+            return first is { } only ? new EpisodeRange(only, only) : null;
+        }
+
+        // "??-12" starts at an episode nobody noted: the first is the best guess.
+        var start = first ?? 1;
+        if (last is { } end)
+        {
+            return new EpisodeRange(start, Math.Max(start, end));
+        }
+
+        return first == null ? null : new EpisodeRange(start, start, Open: true);
+    }
+
+    private static int? Number(string text)
+        => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
+
+    [GeneratedRegex(@"^(?<first>\d{1,4}|\?+)(?:\s*(?<dash>[-–])\s*(?<last>\d{1,4}|\?+)?)?$", RegexOptions.CultureInvariant)]
     private static partial Regex RangeRegex();
 }

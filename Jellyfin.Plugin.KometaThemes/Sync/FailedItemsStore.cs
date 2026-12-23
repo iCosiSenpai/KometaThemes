@@ -84,9 +84,10 @@ public sealed class FailedItemsStore : IDisposable
 {
     /// <summary>
     /// Revision of the matching rules. Problems recorded under an older one are retried at the next
-    /// check: 2.1 finds anime by title and seasons through their franchise, which 2.0 could not.
+    /// check: 2.1 finds anime by title and seasons through their franchise, which 2.0 could not; 2.2
+    /// also reads the English and Japanese titles, which animethemes.moe now lists apart.
     /// </summary>
-    internal const int MatchingRevision = 2;
+    internal const int MatchingRevision = 3;
 
     private static readonly TimeSpan[] UnresolvedBackoff = [TimeSpan.FromDays(1), TimeSpan.FromDays(3), TimeSpan.FromDays(7), TimeSpan.FromDays(30)];
     private static readonly TimeSpan[] DownloadBackoff = [TimeSpan.FromHours(1), TimeSpan.FromHours(6), TimeSpan.FromHours(24)];

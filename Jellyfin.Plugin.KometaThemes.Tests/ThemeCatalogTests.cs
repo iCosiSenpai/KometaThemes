@@ -21,6 +21,35 @@ public class ThemeCatalogTests
     };
 
     [Fact]
+    public void AThemeWithoutAnEnd_BelongsToEveryLaterWindow()
+    {
+        var anime = TestSupport.Anime(
+            1,
+            TestSupport.Theme(1, ThemeType.OP, 1, "First", episodes: "1-12"),
+            TestSupport.Theme(2, ThemeType.OP, 2, "Second", episodes: "13-"));
+
+        Assert.Equal(["OP1"], ThemeCatalog.All([anime], new EpisodeWindow(1, 12)).Select(c => c.Code));
+        Assert.Equal(["OP2"], ThemeCatalog.All([anime], new EpisodeWindow(13, 24)).Select(c => c.Code));
+        Assert.Equal(["OP2"], ThemeCatalog.All([anime], new EpisodeWindow(25, 36)).Select(c => c.Code));
+        Assert.Equal(13, ThemeCatalog.LastListedEpisode(anime));
+    }
+
+    [Fact]
+    public void AVersionIsRefused_OnlyWhenTheSettingsSaySo()
+    {
+        var theme = TestSupport.Theme(1, ThemeType.OP, 1, "Song", creditless: false, overlap: OverlapType.Over);
+        var audio = theme.Entries![0].Videos![0].Audio!.Link;
+
+        Assert.True(ThemeCatalog.IsRefused(theme, All(skipOverlaps: true), MediaType.Audio, audio));
+        Assert.True(ThemeCatalog.IsRefused(theme, All(skipOverlaps: false, creditlessOnly: true), MediaType.Audio, audio));
+        Assert.False(ThemeCatalog.IsRefused(theme, All(skipOverlaps: false), MediaType.Audio, audio));
+
+        // Not recorded by 1.x, or no longer listed: still the song.
+        Assert.False(ThemeCatalog.IsRefused(theme, All(), MediaType.Audio, null));
+        Assert.False(ThemeCatalog.IsRefused(theme, All(), MediaType.Audio, "https://a.animethemes.moe/Older-OP1.ogg"));
+    }
+
+    [Fact]
     public void Fixture_CarriesSongTitlesAndArtists()
     {
         var themes = ThemeCatalog.All([TestSupport.Fixture("kaguya-s1")]);

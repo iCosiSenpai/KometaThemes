@@ -37,11 +37,17 @@ public sealed class FolderStateStore
     public static string PathOf(string folder) => Path.Combine(folder, FileName);
 
     /// <summary>
-    /// Loads a folder's state; a missing file gives an empty state.
+    /// Loads a folder's state to change it; a missing file gives an empty state.
     /// </summary>
+    /// <remarks>
+    /// A file that exists but cannot be read is an error. It used to count as empty, and the next write
+    /// then replaced the only record of which files here KometaThemes owns.
+    /// </remarks>
     /// <param name="folder">Folder path.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The state.</returns>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Jellyfin may not read the file.</exception>
     public async Task<FolderState> LoadAsync(string folder, CancellationToken cancellationToken)
     {
         var path = PathOf(folder);
@@ -50,17 +56,7 @@ public sealed class FolderStateStore
             return new FolderState();
         }
 
-        string json;
-        try
-        {
-            json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (IOException ex)
-        {
-            _logger.LogWarning(ex, "Could not read {Path}", path);
-            return new FolderState();
-        }
-
+        var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
         try
         {
             return Parse(json);
@@ -69,16 +65,28 @@ public sealed class FolderStateStore
         {
             // Keep the damaged file aside instead of letting the next write replace it: it is the only
             // record of which files here KometaThemes owns.
-            _logger.LogError(ex, "{Path} is damaged; moved it aside to {Path}.corrupt", path, path);
-            try
-            {
-                File.Move(path, path + ".corrupt", overwrite: true);
-            }
-            catch (IOException moveEx)
-            {
-                _logger.LogWarning(moveEx, "Could not move {Path} aside", path);
-            }
+            _logger.LogError(ex, "{Path} is damaged; moving it aside to {Aside}", path, path + ".corrupt");
+            File.Move(path, path + ".corrupt", overwrite: true);
+            return new FolderState();
+        }
+    }
 
+    /// <summary>
+    /// Reads a folder's state to show it. Never fails and never changes the file.
+    /// </summary>
+    /// <param name="folder">Folder path.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The state; empty when it cannot be read.</returns>
+    public async Task<FolderState> PeekAsync(string folder, CancellationToken cancellationToken)
+    {
+        var path = PathOf(folder);
+        try
+        {
+            return File.Exists(path) ? Parse(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false)) : new FolderState();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _logger.LogWarning(ex, "Could not read {Path}", path);
             return new FolderState();
         }
     }

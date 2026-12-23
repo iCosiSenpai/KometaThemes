@@ -26,12 +26,16 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     private const string AnimeThemesBudget = "AnimeThemes";
     private const string AniListBudget = "AniList";
 
+    /// <summary>Largest API answer accepted: the biggest real ones are a few hundred kilobytes.</summary>
+    private const long MaxApiBody = 32L * 1024 * 1024;
+
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         ArgumentNullException.ThrowIfNull(serviceCollection);
 
         serviceCollection.AddSingleton<IResolutionCache, JsonResolutionCache>();
+        serviceCollection.AddSingleton<SourceHealth>();
         serviceCollection.AddSingleton<AnimeThemesClient>();
         serviceCollection.AddSingleton<AniListClient>();
         serviceCollection.AddSingleton<TitleSearchResolver>();
@@ -68,30 +72,26 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         var userAgent = new ProductInfoHeaderValue("KometaThemes", typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "2");
         var contact = new ProductInfoHeaderValue("(+https://github.com/iCosiSenpai/KometaThemes)");
 
+        // The retry handler bounds every attempt, body included, and always ends in an
+        // HttpRequestException. The client's own timeout would surface as a cancellation instead, which
+        // a check reads as "the owner pressed Stop", so it is off.
         serviceCollection.AddHttpClient(AnimeThemesClient.HttpClientName, client =>
             {
-                client.BaseAddress = new Uri("https://api.animethemes.moe/");
+                client.BaseAddress = AnimeThemesClient.Endpoint;
                 client.DefaultRequestHeaders.UserAgent.Add(userAgent);
                 client.DefaultRequestHeaders.UserAgent.Add(contact);
-
-                // Covers every retry: four attempts of up to 100 seconds each.
-                client.Timeout = TimeSpan.FromMinutes(8);
+                client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
             })
-
-            // animethemes.moe can take a minute to answer a request that includes every theme file
-            // (measured on 2026-10-21); a shorter limit turned slow answers into outages.
-            .AddHttpMessageHandler(provider => Retry(provider, TimeSpan.FromSeconds(100)))
-            .AddHttpMessageHandler(provider => new ThrottleHandler(provider.GetRequiredKeyedService<ApiThrottle>(AnimeThemesBudget)));
+            .AddHttpMessageHandler(provider => ApiRetry(provider, AnimeThemesBudget, TimeSpan.FromSeconds(60)));
 
         serviceCollection.AddHttpClient(AniListClient.HttpClientName, client =>
             {
                 client.BaseAddress = new Uri("https://graphql.anilist.co/");
                 client.DefaultRequestHeaders.UserAgent.Add(userAgent);
                 client.DefaultRequestHeaders.UserAgent.Add(contact);
-                client.Timeout = TimeSpan.FromMinutes(5);
+                client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
             })
-            .AddHttpMessageHandler(provider => Retry(provider, TimeSpan.FromSeconds(30)))
-            .AddHttpMessageHandler(provider => new ThrottleHandler(provider.GetRequiredKeyedService<ApiThrottle>(AniListBudget)));
+            .AddHttpMessageHandler(provider => ApiRetry(provider, AniListBudget, TimeSpan.FromSeconds(30)));
 
         // Theme files: the client timeout would also cover the streamed body, which the installer
         // bounds itself, so it is off here; the retry handler limits the wait for the headers.
@@ -109,6 +109,14 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             client.DefaultRequestHeaders.UserAgent.Add(userAgent);
             client.Timeout = TimeSpan.FromMinutes(10);
         });
+    }
+
+    private static RetryHandler ApiRetry(IServiceProvider provider, string budget, TimeSpan attemptTimeout)
+    {
+        var handler = Retry(provider, attemptTimeout);
+        handler.Throttle = provider.GetRequiredKeyedService<ApiThrottle>(budget);
+        handler.BodyLimit = MaxApiBody;
+        return handler;
     }
 
     private static RetryHandler Retry(IServiceProvider provider, TimeSpan attemptTimeout)

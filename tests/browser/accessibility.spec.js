@@ -34,6 +34,7 @@ for (const theme of ['dark', 'light']) {
       await open(page, `${prefix}item=${KAGUYA}`);
       await expect(page.locator('.kt-track')).toHaveCount(3);
       await page.locator('details.kt-fold').first().locator('summary').click();
+      await page.locator('.kt-file').first().getByRole('button').click();
       await audit(page);
     });
 
@@ -48,6 +49,14 @@ for (const theme of ['dark', 'light']) {
       await open(page, prefix);
       await page.getByRole('tab', { name: 'Settings' }).click();
       await page.locator('details.kt-fold summary').click();
+      await audit(page);
+    });
+
+    test('outage and activity', async ({ page }) => {
+      await open(page, `${prefix}tab=activity`, 'down=1');
+      await expect(page.locator('.kt-act')).toHaveCount(5);
+      await page.getByRole('button', { name: 'Check now' }).click();
+      await expect(page.getByRole('alert')).toBeVisible({ timeout: 8000 });
       await audit(page);
     });
 

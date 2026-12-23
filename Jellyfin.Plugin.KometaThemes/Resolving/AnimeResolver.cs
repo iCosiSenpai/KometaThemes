@@ -56,7 +56,7 @@ public sealed class AnimeResolver
         ArgumentNullException.ThrowIfNull(config);
 
         var results = new Dictionary<Guid, Resolution>();
-        string? unavailable = null;
+        var unavailable = false;
 
         foreach (var item in items)
         {
@@ -78,7 +78,8 @@ public sealed class AnimeResolver
             }
             catch (HttpRequestException ex)
             {
-                unavailable = ex.Message;
+                _logger.LogWarning(ex, "Could not read the entry chosen for {Name}", item.Name);
+                unavailable = true;
                 results[item.Id] = Unreachable();
             }
         }
@@ -86,7 +87,7 @@ public sealed class AnimeResolver
         foreach (var providerKey in Sites.NormalizeProviderPriority(config.ProviderPriority))
         {
             var pending = items.Where(item => !results.ContainsKey(item.Id)).ToList();
-            if (pending.Count == 0 || unavailable != null)
+            if (pending.Count == 0)
             {
                 break;
             }
@@ -103,11 +104,20 @@ public sealed class AnimeResolver
                 externalId = externalId.Trim();
                 if (_cache.TryGet(CacheKey(site, externalId), out var cached))
                 {
-                    if (cached is { Length: > 0 })
+                    // Sequel lookups store entries without a downloadable theme under the same keys.
+                    if (cached?.Where(AnimeThemeAvailability.HasUsableTheme).ToList() is { Count: > 0 } known)
                     {
-                        results[item.Id] = Resolution.Found([Choose(item, cached)], Describe(providerKey, externalId));
+                        results[item.Id] = Resolution.Found([Choose(item, known)], Describe(providerKey, externalId));
                     }
 
+                    continue;
+                }
+
+                if (unavailable)
+                {
+                    // Not known, and there is nobody to ask. A later ID or the title might be cached with
+                    // another entry, which would swap the themes back and forth: this item waits.
+                    results[item.Id] = Unreachable();
                     continue;
                 }
 
@@ -132,8 +142,13 @@ public sealed class AnimeResolver
             catch (HttpRequestException ex)
             {
                 _logger.LogWarning(ex, "animethemes.moe lookup by {Site} failed", site);
-                unavailable = ex.Message;
-                break;
+                unavailable = true;
+                foreach (var item in byId.Values.SelectMany(list => list))
+                {
+                    results[item.Id] = Unreachable();
+                }
+
+                continue;
             }
 
             foreach (var (externalId, list) in byId)
@@ -158,11 +173,20 @@ public sealed class AnimeResolver
 
         if (config.EnableTitleFallback)
         {
-            foreach (var item in items.Where(item => !results.ContainsKey(item.Id)))
+            foreach (var item in items.Where(item => !results.ContainsKey(item.Id)).ToList())
             {
-                if (unavailable != null)
+                if (unavailable)
                 {
-                    break;
+                    if (!_titles.TryGetKnown(item, out var known))
+                    {
+                        results[item.Id] = Unreachable();
+                    }
+                    else if (known is { } earlier)
+                    {
+                        results[item.Id] = Resolution.Found([earlier.Anime], earlier.Detail);
+                    }
+
+                    continue;
                 }
 
                 try
@@ -175,18 +199,17 @@ public sealed class AnimeResolver
                 catch (HttpRequestException ex)
                 {
                     _logger.LogWarning(ex, "animethemes.moe search failed for {Name}", item.Name);
-                    unavailable = ex.Message;
+                    unavailable = true;
+                    results[item.Id] = Unreachable();
                 }
             }
         }
 
         foreach (var item in items.Where(item => !results.ContainsKey(item.Id)))
         {
-            results[item.Id] = unavailable != null
-                ? Unreachable()
-                : Resolution.Without(MatchState.NotFound, config.EnableTitleFallback
-                    ? "no entry on animethemes.moe for its IDs or titles"
-                    : "no entry on animethemes.moe for its IDs");
+            results[item.Id] = Resolution.Without(MatchState.NotFound, config.EnableTitleFallback
+                ? "no entry on animethemes.moe for its IDs or titles"
+                : "no entry on animethemes.moe for its IDs");
         }
 
         return results;
@@ -265,7 +288,7 @@ public sealed class AnimeResolver
             {
                 if (cached is { Length: > 0 })
                 {
-                    result[id] = cached[0];
+                    result[id] = cached.MinBy(anime => anime.Id)!;
                 }
             }
             else
@@ -287,7 +310,7 @@ public sealed class AnimeResolver
                 }
 
                 _cache.SetPositive(CacheKey(Sites.AniList, Text(id)), animes);
-                result[id] = animes.OrderBy(a => a.Id).First();
+                result[id] = animes.MinBy(anime => anime.Id)!;
             }
         }
 

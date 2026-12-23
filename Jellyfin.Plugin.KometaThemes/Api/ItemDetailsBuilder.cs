@@ -141,7 +141,7 @@ public sealed class ItemDetailsBuilder
         PluginConfiguration config,
         CancellationToken cancellationToken)
     {
-        var state = await _store.LoadAsync(folder, cancellationToken).ConfigureAwait(false);
+        var state = await _store.PeekAsync(folder, cancellationToken).ConfigureAwait(false);
         var animes = resolution.State == MatchState.Matched ? resolution.Animes : [];
         var window = resolution.Window;
         var audio = ThemeCatalog.Select(animes, config.AudioSettings, config.MaxThemesPerSeason, window).Select(c => c.Theme.Id).ToHashSet();
@@ -179,7 +179,12 @@ public sealed class ItemDetailsBuilder
             && r.ThemeId == choice.Theme.Id
             && r.Media == media
             && File.Exists(Path.Combine(folder, r.EffectiveDirectory, r.FileName)));
-        return new MediaStateDto(choiceValue ?? bySettings, bySettings, choiceValue, record?.FileName, choice.Link(media));
+
+        // The installer leaves a theme out when a file it does not manage already has its name.
+        var name = ThemePlanner.FileNameFor(choice, media);
+        var covered = record == null && bySettings && choiceValue == null
+            && File.Exists(Path.Combine(folder, media == MediaType.Audio ? ThemeFileKinds.AudioDirectory : ThemeFileKinds.VideoDirectory, name));
+        return new MediaStateDto((choiceValue ?? bySettings) && !covered, bySettings, choiceValue, record?.FileName, choice.Link(media), covered ? name : null);
     }
 
     private static MediaStateDto Off(ThemeChoice choice, MediaType media)
@@ -209,30 +214,29 @@ public sealed class ItemDetailsBuilder
     /// </summary>
     /// <param name="ranges">Parsed ranges.</param>
     /// <param name="window">When the folder holds part of a long entry, ranges are cut to it and numbered from its start.</param>
-    /// <returns>Start-end pairs.</returns>
-    internal static List<int[]> MergeRanges(IEnumerable<EpisodeRange> ranges, EpisodeWindow? window = null)
+    /// <returns>Start-end pairs; the last end is null when the theme goes on without a listed end.</returns>
+    internal static List<int?[]> MergeRanges(IEnumerable<EpisodeRange> ranges, EpisodeWindow? window = null)
     {
-        var merged = new List<int[]>();
-        if (window != null)
-        {
-            ranges = ranges
-                .Where(r => r.StartEpisode <= window.Last && r.EndEpisode >= window.First)
-                .Select(r => new EpisodeRange(Math.Max(r.StartEpisode, window.First) - window.First + 1, Math.Min(r.EndEpisode, window.Last) - window.First + 1));
-        }
+        const int NoEnd = int.MaxValue;
+        var pairs = ranges
+            .Where(r => window == null || r.Overlaps(window))
+            .Select(r => (Start: r.StartEpisode, End: r.Open ? NoEnd : r.EndEpisode))
+            .Select(r => window == null ? r : (Start: Math.Max(r.Start, window.First) - window.First + 1, End: Math.Min(r.End, window.Last) - window.First + 1));
 
-        foreach (var range in ranges.OrderBy(r => r.StartEpisode).ThenBy(r => r.EndEpisode))
+        var merged = new List<(int Start, int End)>();
+        foreach (var range in pairs.OrderBy(r => r.Start).ThenBy(r => r.End))
         {
-            if (merged.Count > 0 && range.StartEpisode <= merged[^1][1] + 1)
+            if (merged.Count > 0 && (merged[^1].End == NoEnd || range.Start <= merged[^1].End + 1))
             {
-                merged[^1][1] = Math.Max(merged[^1][1], range.EndEpisode);
+                merged[^1] = (merged[^1].Start, Math.Max(merged[^1].End, range.End));
             }
             else
             {
-                merged.Add([range.StartEpisode, range.EndEpisode]);
+                merged.Add(range);
             }
         }
 
-        return merged;
+        return merged.Select(r => new int?[] { r.Start, r.End == NoEnd ? null : r.End }).ToList();
     }
 
     private static List<FileDto> Files(string folder, FolderState state)

@@ -2,6 +2,7 @@
 const { test, expect } = require('@playwright/test');
 
 const KAGUYA = 'a0000000-0000-0000-0000-000000000001';
+const FRIEREN = 'a0000000-0000-0000-0000-000000000002';
 const UNRESOLVED = 'a0000000-0000-0000-0000-000000000003';
 
 async function open(page, query) {
@@ -43,7 +44,6 @@ test('an anime page shows songs, episodes and each season', async ({ page }) => 
   await expect(page.locator('.kt-track').nth(1)).toContainText('Episodes 2, 4–12');
   await expect(page.locator('.kt-map-bar')).toHaveCount(4);
 
-  // Arrow keys move between the season tabs.
   // The series tab lists how every season plays its themes.
   await expect(page.locator('.kt-plan-row')).toHaveCount(2);
   await expect(page.locator('.kt-plan-row').nth(1)).toContainText('own themes');
@@ -74,6 +74,7 @@ test('turning a song off sends the choice and updates the page', async ({ page }
 
   await expect(page.locator('.kt-track').first().getByRole('button', { name: /^Song of OP1/ })).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('.kt-toast')).toContainText('Removed the song of OP1');
+  await expect(page.locator('.kt-track').first().getByRole('button', { name: /^Song of OP1/ })).toBeFocused();
 });
 
 test('an unmatched anime is matched from the dialog', async ({ page }) => {
@@ -87,7 +88,7 @@ test('an unmatched anime is matched from the dialog', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Search' }).click();
   await expect(dialog.locator('.kt-result')).not.toHaveCount(0);
 
-  await dialog.locator('.kt-result').first().getByRole('button', { name: 'Preview' }).click();
+  await dialog.locator('.kt-result').first().getByRole('button', { name: /^Preview/ }).click();
   await expect(dialog.locator('.kt-result-pick')).toContainText('Love Dramatic');
   const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith(`/Items/${UNRESOLVED}/Match`));
   await dialog.getByRole('button', { name: 'Use this entry' }).click();
@@ -98,12 +99,35 @@ test('an unmatched anime is matched from the dialog', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Use the automatic match' })).toBeVisible();
 });
 
-test('the dialog closes with Escape and gives focus back', async ({ page }) => {
+test('the dialog closes with Escape, stops the preview and gives focus back', async ({ page }) => {
   await open(page, { item: KAGUYA });
   await page.getByRole('button', { name: 'Exclude' }).click();
   await expect(page.getByRole('dialog', { name: 'Exclude this anime?' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Exclude' })).toBeFocused();
+
+  await page.evaluate(() => {
+    HTMLMediaElement.prototype.play = function () { window.__playing = true; return Promise.resolve(); };
+    HTMLMediaElement.prototype.pause = function () { window.__playing = false; };
+  });
+  await page.getByRole('button', { name: 'Change match' }).click();
+  await page.getByRole('dialog').locator('.kt-result').first().getByRole('button', { name: /^Preview/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Preview OP1/ }).click();
+  expect(await page.evaluate(() => window.__playing)).toBe(true);
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => window.__playing)).toBe(false);
+});
+
+test('a problem inside a dialog is shown in it', async ({ page }) => {
+  await open(page, { item: UNRESOLVED });
+  await page.route('**/Match', (route) => route.fulfill({ status: 502, json: { error: 'animethemes.moe is not answering.' } }));
+  await page.getByRole('button', { name: 'Find a match' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('.kt-result').first().getByRole('button', { name: /^Preview/ }).click();
+  await dialog.getByRole('button', { name: 'Use this entry' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('animethemes.moe is not answering.');
+  await expect(dialog.getByRole('button', { name: 'Use this entry' })).toBeEnabled();
 });
 
 test('excluding keeps or deletes files, and can be undone', async ({ page }) => {
@@ -135,8 +159,49 @@ test('settings save only when changed, and can be discarded', async ({ page }) =
   const body = (await post).postDataJSON();
   expect(body.libraryIds).toContain('c0000000-0000-0000-0000-000000000002');
   expect(body.audio.volume).toBe(50);
-  await expect(page.locator('.kt-toast')).toContainText('Settings saved');
+  await expect(page.locator('.kt-savebar')).toContainText('Settings saved');
+
+  // A second change is offered to be saved too, and is the one that is sent.
+  await page.getByLabel('Theme songs volume').fill('30');
+  await expect(page.locator('.kt-savebar')).toContainText('unsaved changes');
+  const second = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/KometaThemes/Settings'));
+  await page.getByRole('button', { name: 'Save' }).click();
+  expect((await second).postDataJSON().audio.volume).toBe(30);
+
+  await expect(page.getByRole('button', { name: 'Later' })).toBeVisible();
+  await page.locator('.kt-savebar').getByRole('button', { name: 'Check now' }).click();
   await expect(page.locator('.kt-savebar')).toBeHidden();
+  await expect(page.getByRole('progressbar', { name: 'Check progress' })).toBeAttached();
+});
+
+test('a failed save says so, stays on screen and can be tried again', async ({ page }) => {
+  await open(page, { tab: 'settings' });
+  await page.route('**/KometaThemes/Settings', (route) => route.fulfill({ status: 500, json: { error: 'The settings file cannot be written.' } }));
+  await page.getByLabel('Theme songs volume').fill('70');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByRole('alert')).toContainText('The settings file cannot be written.');
+  await page.waitForTimeout(4700);
+  await expect(page.getByRole('alert')).toBeVisible();
+
+  await page.unroute('**/KometaThemes/Settings');
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.kt-savebar')).toContainText('Settings saved');
+});
+
+test('numbers are brought back in range, and choices of a kind turned off are out of reach', async ({ page }) => {
+  await open(page, { tab: 'settings' });
+  const most = page.getByLabel('Most openings and most endings per folder');
+  await most.fill('900');
+  await most.blur();
+  await expect(most).toHaveValue('50');
+  await most.fill('');
+  await most.blur();
+  await expect(most).toHaveValue('50');
+
+  await page.getByLabel('Theme videos', { exact: true }).uncheck();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => document.activeElement.closest('[inert]') === null && document.activeElement.closest('.kt-group') === null)).toBe(true);
 });
 
 test('a new install goes through the setup and starts the first check', async ({ page }) => {
@@ -199,6 +264,162 @@ test('activity links back to the anime', async ({ page }) => {
   await expect(page.locator('.kt-act')).toHaveCount(5);
   await page.locator('.kt-act').nth(1).getByRole('button', { name: 'Kaguya-sama: Love Is War' }).click();
   await expect(page.getByRole('heading', { name: 'Kaguya-sama: Love Is War' })).toBeVisible();
+
+  // Back goes to the list it was opened from.
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('.kt-act').nth(1).getByRole('button')).toBeFocused();
+  await page.getByRole('button', { name: /^Problems/ }).click();
+  await expect(page.locator('.kt-act')).toHaveCount(1);
+  await page.getByRole('button', { name: /^Files/ }).click();
+  await expect(page.locator('.kt-act')).toHaveCount(3);
+});
+
+test('an outage is announced, touches nothing, and is over when the site answers', async ({ page }) => {
+  const errors = await open(page, { reset: 'down=1' });
+  const banner = page.locator('.kt-note--warn').first();
+  await expect(banner).toContainText('animethemes.moe is not answering');
+  await expect(banner).toContainText('not touched');
+  await expect(banner).toContainText('2 days ago');
+
+  // A check started meanwhile ends as failed, and says why.
+  await page.getByRole('button', { name: 'Check now' }).click();
+  await expect(page.getByRole('alert')).toContainText('Your files are untouched', { timeout: 8000 });
+  await expect(page.locator('.kt-row')).toHaveCount(24);
+
+  await banner.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.locator('.kt-toast')).toContainText('Still no answer');
+  await page.locator('.kt-note--warn').first().getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('animethemes.moe is not answering')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Check now' })).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('when the site has changed its answers, the page points to an update', async ({ page }) => {
+  await open(page, { reset: 'down=1&needsUpdate=1' });
+  await expect(page.locator('.kt-note--warn').first()).toContainText('a KometaThemes update is probably needed');
+  await expect(page.getByRole('link', { name: 'Releases' })).toHaveAttribute('href', /github\.com\/iCosiSenpai\/KometaThemes\/releases/);
+});
+
+test('the end of a check does not take away unsaved settings', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Check now' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await page.getByLabel('Theme songs volume').fill('70');
+  await expect(page.locator('.kt-check')).toContainText('Last check', { timeout: 25000 });
+  await expect(page.getByLabel('Theme songs volume')).toHaveValue('70');
+  await expect(page.locator('.kt-savebar')).toContainText('unsaved changes');
+
+  // The section in use is not opened again, which discarded the changes too.
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(page.getByLabel('Theme songs volume')).toHaveValue('70');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await page.getByRole('tab', { name: 'Library' }).click();
+  await expect(page.getByLabel('Theme songs volume')).toHaveValue('70');
+});
+
+test('anime that need attention can all be tried again', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: /Needs attention/ }).click();
+  await expect(page.getByRole('button', { name: /Needs attention/ })).toBeFocused();
+  const post = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/KometaThemes/Check'));
+  await page.getByRole('button', { name: 'Try all again' }).click();
+  expect((await post).postDataJSON()).toEqual({ retryProblems: true });
+});
+
+test('the search ignores accents and word order, and the empty ones have a filter', async ({ page }) => {
+  await open(page);
+  const search = page.getByRole('searchbox', { name: 'Search your anime' });
+  await search.fill('evolutions pokemon');
+  await expect(page.locator('.kt-row')).toHaveCount(1);
+  await expect(page.locator('.kt-row')).toHaveAccessibleName('Pokémon Évolutions, 2021, 1 season. No theme fits your settings. No themes');
+  await search.fill('');
+  await page.getByRole('button', { name: /^No themes/ }).click();
+  await expect(page.locator('.kt-row')).toHaveCount(1);
+});
+
+test('a slow answer for one anime does not replace the next one', async ({ page }) => {
+  await open(page);
+  await page.route(`**/KometaThemes/Items/${KAGUYA}`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await route.continue();
+  });
+  await page.locator('.kt-row', { hasText: 'Kaguya-sama' }).click();
+  await page.getByRole('tab', { name: 'Library' }).click();
+  await page.locator('.kt-row', { hasText: 'Frieren' }).click();
+  await expect(page.locator('.kt-side h2')).toContainText('Frieren');
+  await page.waitForTimeout(900);
+  await expect(page.locator('.kt-side h2')).toContainText('Frieren');
+});
+
+test('the open anime survives a reload', async ({ page }) => {
+  await page.request.get('/__reset');
+  await page.goto('/web/host.html#/configurationpage?name=KometaThemes');
+  await page.locator('.kt-row', { hasText: 'Frieren' }).click();
+  await expect(page.locator('.kt-side h2')).toContainText('Frieren');
+  expect(page.url()).toContain('item=a0000000-0000-0000-0000-000000000002');
+  await page.reload();
+  await expect(page.locator('.kt-side h2')).toContainText('Frieren');
+
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await expect(page.locator('.kt-act')).toHaveCount(5);
+  expect(page.url()).toMatch(/name=KometaThemes&tab=activity$/);
+});
+
+test('songs that share episodes are drawn on their own lines, and the own file is recognised', async ({ page }) => {
+  await open(page, { item: FRIEREN });
+  // Three lines: openings, the main ending, and the ending of the first episode over it.
+  await expect(page.locator('.kt-map-line')).toHaveCount(3);
+  const boxes = await page.locator('.kt-map-bar').evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect()).map((r) => [r.left, r.right, r.top]));
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) expect(a[2] !== b[2] || a[1] <= b[0] || b[1] <= a[0]).toBe(true);
+  }
+
+  const song = page.locator('.kt-track').first().getByRole('button', { name: /^Song of/ });
+  await expect(song).toContainText('Song: yours');
+  const put = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/Themes/'));
+  await song.click();
+  expect((await put).postDataJSON()).toEqual({ change: 'audio', audio: true });
+});
+
+test('themes that never ended reach the last episode', async ({ page }) => {
+  await page.route(`**/KometaThemes/Items/${KAGUYA}`, async (route) => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    detail.folders[0].themes[0].ranges = [[1, 1], [3, null]];
+    await route.fulfill({ response, json: detail });
+  });
+  await open(page, { item: KAGUYA });
+  await expect(page.locator('.kt-track').first()).toContainText('Episodes 1, 3 onwards');
+  const [bar, ruler] = await Promise.all([page.locator('.kt-map-bar').nth(1).boundingBox(), page.locator('.kt-map-ruler').boundingBox()]);
+  expect(Math.abs(bar.x + bar.width - (ruler.x + ruler.width))).toBeLessThan(5);
+});
+
+test('deleting a file needs two presses and keeps the list open', async ({ page }) => {
+  await open(page, { item: KAGUYA });
+  await page.locator('summary', { hasText: 'Files in this folder' }).click();
+  const files = page.locator('.kt-file');
+  await expect(files).toHaveCount(7);
+  await files.first().getByRole('button').click();
+  await expect(files.first().getByRole('button')).toHaveText('Delete?');
+  // Going elsewhere cancels.
+  await page.locator('summary', { hasText: 'Files in this folder' }).focus();
+  await expect(files.first().getByRole('button', { name: /^Delete OP1/ })).toBeVisible();
+  await files.first().getByRole('button').click();
+  await files.first().getByRole('button').click();
+  await expect(files).toHaveCount(6);
+  await expect(page.locator('summary', { hasText: 'Files in this folder' })).toBeFocused();
+});
+
+test('the news note goes away for good', async ({ page }) => {
+  const errors = await open(page);
+  await page.getByRole('button', { name: 'Got it' }).click();
+  await expect(page.getByText('What’s new in KometaThemes 2.2')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.getByRole('tab', { name: 'Library' }).click();
+  await expect(page.locator('.kt-row')).toHaveCount(24);
+  await expect(page.getByText('What’s new in KometaThemes 2.2')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 for (const width of [320, 390, 768, 1280]) {

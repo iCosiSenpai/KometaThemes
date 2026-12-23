@@ -3,11 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Json;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.KometaThemes.Http;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.KometaThemes.AniList;
@@ -123,56 +122,31 @@ public sealed class AniListClient
         }
 
         var client = _clientFactory.CreateClient(HttpClientName);
-        var request = new GraphQlRequest(MediaQuery, new Dictionary<string, int> { ["id"] = id });
-        using var response = await client.PostAsJsonAsync(string.Empty, request, cancellationToken).ConfigureAwait(false);
-
-        GraphQlResponse? payload = null;
-        try
-        {
-            payload = await response.Content.ReadFromJsonAsync<GraphQlResponse>(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
-        {
-            if (response.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException("AniList sent a response that is not valid JSON.", ex);
-            }
-        }
-
-        if (payload?.Data?.Media is { } media)
+        var answer = await GraphQl.AskAsync<MediaData>(client, "AniList", MediaQuery, new { id }, cancellationToken).ConfigureAwait(false);
+        if (answer.Data?.Media is { } media)
         {
             return media;
         }
 
-        if (response.StatusCode == HttpStatusCode.Forbidden)
+        var reason = answer.Errors.Count > 0 ? answer.Errors[0] : null;
+        if (answer.Status == HttpStatusCode.Forbidden)
         {
             _pausedUntilUtc = DateTime.UtcNow + PauseAfterRefusal;
-            var reason = payload?.Errors is { Count: > 0 } refused ? refused[0].Message : null;
             _logger.LogWarning("AniList refused the request ({Reason}); season matching goes on without it for an hour", reason ?? "403");
-            throw new HttpRequestException("AniList refused the request: " + (reason ?? "403"), null, response.StatusCode);
+            throw new HttpRequestException("AniList refused the request: " + (reason ?? "403"), null, answer.Status);
         }
 
-        // GraphQL reports "not found" as 404 with an errors array; anything else non-successful is an outage.
-        if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NotFound)
+        // "Not found" is a 404 with an errors array; anything else unsuccessful is an outage.
+        if (answer.Status != HttpStatusCode.NotFound && (int)answer.Status is < 200 or > 299)
         {
-            throw new HttpRequestException($"AniList answered {(int)response.StatusCode}.", null, response.StatusCode);
+            throw GraphQl.Refused("AniList", answer.Status);
         }
 
-        _logger.LogDebug("AniList has no anime {Id}: {Error}", id, payload?.Errors is { Count: > 0 } errors ? errors[0].Message : null);
+        _logger.LogDebug("AniList has no anime {Id}: {Error}", id, reason);
         return null;
     }
 
-    private sealed record GraphQlRequest(
-        [property: JsonPropertyName("query")] string Query,
-        [property: JsonPropertyName("variables")] IReadOnlyDictionary<string, int> Variables);
-
-    private sealed record GraphQlResponse(
-        [property: JsonPropertyName("data")] GraphQlData? Data,
-        [property: JsonPropertyName("errors")] IReadOnlyList<GraphQlError>? Errors);
-
-    private sealed record GraphQlData([property: JsonPropertyName("Media")] AniListMedia? Media);
-
-    private sealed record GraphQlError([property: JsonPropertyName("message")] string? Message);
+    private sealed record MediaData([property: JsonPropertyName("Media")] AniListMedia? Media);
 }
 
 /// <summary>

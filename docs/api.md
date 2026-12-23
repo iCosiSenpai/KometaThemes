@@ -11,13 +11,18 @@ because the web client loads it before anyone signs in.
 
 | Method | Route | Purpose |
 |---|---|---|
-| GET | `State` | Version, setup state, libraries, counts per status, check status, YouTube status. |
+| GET | `State` | Version, setup state, libraries, counts per status, theme files and bytes on disk (`counts.files`, `counts.bytes`), `source`, check status, YouTube status. |
+| POST | `Source/Check` | Ask animethemes.moe now whether it answers. Returns `source`. |
 | GET | `Settings` | Every setting the page edits. |
 | POST | `Settings` | Save settings. Never touches exclusions or manual matches. |
 | POST | `Setup/Complete` | Mark the first-run setup as done. |
-| POST | `WhatsNew/Dismiss` | Hide the 2.0 note. |
+| POST | `WhatsNew/Dismiss` | Hide the note about the new version. |
 | GET | `Activity?limit=&itemId=` | Latest activity, newest first. |
 | POST | `Cache/Clear` | Forget every lookup and make waiting anime due again. |
+
+`source` says how animethemes.moe is doing, as seen by the last requests: `state` (`unknown`, `ok` or
+`down`), `sinceUtc` (when it stopped answering), `lastSuccessUtc`, `error`, and `needsUpdate` when the
+site answers in a way this version does not understand.
 
 ## The full check
 
@@ -26,6 +31,11 @@ because the web client loads it before anyone signs in.
 | GET | `Check` | Status: running, phase, done/total, downloads, current anime, last message. |
 | POST | `Check` | Start it. Body `{ "retryProblems": true }` also retries anime that are waiting after a problem. `409` if already running. |
 | DELETE | `Check` | Stop after the anime in progress. |
+
+`phase` is `connecting` while animethemes.moe is asked whether it is there, then `matching` and
+`downloading`. After a check, `outcome` is `done`, `stopped` or `failed`, and `message` says what
+happened in a sentence. When the site does not answer, a check ends at once as `failed` and changes
+nothing.
 
 ## Library and anime
 
@@ -43,7 +53,7 @@ movie whose folder it is.
 | DELETE | `Items/{itemId}/Match` | Back to the automatic match. |
 | PUT | `Items/{itemId}/Excluded?deleteFiles=` | Exclude; optionally delete the files KometaThemes wrote. |
 | DELETE | `Items/{itemId}/Excluded` | Manage it again. |
-| PUT | `Items/{itemId}/Themes/{themeId}` | Body `{ "change": "audio", "audio": false }`: keep (`true`), keep out (`false`) or follow the settings (`null`). |
+| PUT | `Items/{itemId}/Themes/{themeId}` | Body `{ "change": "audio", "audio": false }`: keep (`true`), keep out (`false`) or follow the settings (`null`). `404` when the anime has no such theme. |
 | DELETE | `Items/{itemId}/Files?directory=&name=` | Delete one file KometaThemes wrote; `404` for any other file. |
 | GET | `Items/{itemId}/Search?q=` | animethemes.moe search, ranked against the search text. |
 | GET | `Items/{itemId}/Franchise` | The entries animethemes.moe groups with the anime, in premiere order. |
@@ -52,3 +62,7 @@ movie whose folder it is.
 
 Item actions return the updated anime page, so a client never needs a second request. In it, each
 folder's `match.window` is `[first, last]` when the folder holds only some episodes of a long entry.
+A song's `ranges` are the episodes it plays in, `[first, last]` each; `last` is `null` when
+animethemes.moe gives no end ("13-"). `audio.covered` and `video.covered` name a file of the owner's
+that already has the song, which is why it is not downloaded. `404` means the item is not there, `502`
+that animethemes.moe did not answer.

@@ -71,6 +71,41 @@ public class EpisodeRangeParserTests
         Assert.Equal(5, result[0].EndEpisode);
     }
 
+    [Theory]
+    [InlineData("13-", 13, 13, true)]
+    [InlineData("3-??", 3, 3, true)]
+    [InlineData("??-12", 1, 12, false)]
+    [InlineData("1 – 12", 1, 12, false)]
+    public void Parse_ReadsRangesWithoutAStartOrAnEnd(string input, int start, int end, bool open)
+        => Assert.Equal(new EpisodeRange(start, end, open), Assert.Single(EpisodeRangeParser.Parse(input)));
+
+    [Theory]
+    [InlineData("1, 3-", 2)]
+    [InlineData("1-13. 15", 2)]
+    [InlineData("2-5 & 7", 2)]
+    [InlineData("BD 3", 0)]
+    [InlineData("??", 0)]
+    public void Parse_ReadsTheSpellingsOfTheCatalogue(string input, int parts)
+        => Assert.Equal(parts, EpisodeRangeParser.Parse(input).Count);
+
+    [Fact]
+    public void OpenRange_OverlapsEveryLaterWindow()
+    {
+        var open = new EpisodeRange(13, 13, Open: true);
+        Assert.False(open.Overlaps(new EpisodeWindow(1, 12)));
+        Assert.True(open.Overlaps(new EpisodeWindow(13, 24)));
+        Assert.True(open.Overlaps(new EpisodeWindow(25, 36)));
+    }
+
+    [Fact]
+    public void MergeRanges_KeepsAnOpenEnd_AndCutsItToAWindow()
+    {
+        var ranges = EpisodeRangeParser.Parse("1, 3-");
+        Assert.Equal([[1, 1], [3, null]], Api.ItemDetailsBuilder.MergeRanges(ranges));
+        Assert.Equal([[1, 12]], Api.ItemDetailsBuilder.MergeRanges(ranges, new EpisodeWindow(13, 24)));
+        Assert.Equal([[2, null]], Api.ItemDetailsBuilder.MergeRanges(EpisodeRangeParser.Parse("2-, 5-9")));
+    }
+
     [Fact]
     public void Parse_Deduplicates()
     {

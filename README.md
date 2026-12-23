@@ -39,7 +39,9 @@ No account or API key is needed.
 - **Hands off.** New anime are handled when Jellyfin has their metadata; a scheduled check picks
   up new songs. Anime that animethemes.moe does not have are retried less and less often.
 - **Safe with your files.** KometaThemes only renames or deletes files it wrote itself, and keeps
-  a record of them next to the media.
+  a record of them next to the media. A song you added yourself is not downloaded a second time.
+- **Calm when the site is down.** If animethemes.moe does not answer, the page says so and nothing
+  is changed: no file is removed and no anime is marked as not found.
 - **YouTube, when needed.** For a song animethemes.moe does not have, paste a YouTube link.
 - **A ♪ button on item pages** shows the songs of that page and opens its KometaThemes page.
 
@@ -76,8 +78,9 @@ Open **Anime themes** in the dashboard sidebar. A new install asks three things:
 
 ## Everyday use
 
-**Library.** Every anime with its state: *Ready*, *Matched by you*, *Not checked yet*, *Excluded*,
-or *Needs attention* when animethemes.moe has no entry for it. Filter and search the list.
+**Library.** Every anime with its state: *Ready*, *Matched by you*, *Not checked yet*, *No themes*,
+*Excluded*, or *Needs attention* when animethemes.moe has no entry for it. Filter and search the
+list; under *Needs attention*, **Try all again** looks every one of them up now.
 
 **Anime page.** Click an anime to see:
 
@@ -87,11 +90,12 @@ or *Needs attention* when animethemes.moe has no entry for it. Filter and search
 - one tab for the series and one per season; on the series tab, the **Seasons** list shows which
   season has its own themes, from which entry, and which plays the series themes;
 - the episode map and the list of songs, each with a preview and **Song** / **Video** buttons: a
-  solid button is in the folder, a dashed one downloads at the next check, a struck one stays out;
+  solid button is in the folder, a dashed one downloads at the next check, a struck one stays out,
+  and *yours* means a file of your own already has that song;
 - the files in each theme folder, including your own, which KometaThemes never touches;
 - **Check again**, **Download again**, **Exclude**, and **Add a song from YouTube** when enabled.
 
-**Activity.** What KometaThemes did recently, in plain words: downloads, renames, matches, problems.
+**Activity.** What KometaThemes did, day by day and in plain words: files, matches, problems.
 
 **Settings.** Libraries, what to download, volume, automatic work, YouTube, and under *Advanced*
 the order of the IDs tried, title matching, request budget, cache durations and time limits.
@@ -120,7 +124,7 @@ show, usually as TVDB does. KometaThemes lines the two up, in order:
   number of episodes agrees too. A season number in the entry's name ("2nd Season", "III") and the
   order of the franchise help when Jellyfin does not date a season.
 - A season can take several consecutive entries, when TVDB counts a split cour as one season
-  (DanMachi IV is two entries).
+  (DanMachi IV is two entries, Bleach's Thousand-Year Blood War is four).
 - Seasons can share one long entry (TVDB splits Black Clover's 170 episodes into four seasons): each
   season then gets the openings and endings of its own episodes.
 - Movies, OVAs and side stories in between (the KonoSuba movie, Sword Oratoria) are skipped, never
@@ -134,6 +138,11 @@ Jellyfin plays a season's own themes on the season page and its episodes, and th
 everywhere else. The series folder holds the themes of the first season.
 
 ## Upgrading
+
+From 2.1: install the update and run a check. animethemes.moe switched off the REST API that 2.1 and
+older versions read, so those find nothing any more; 2.2 reads its GraphQL API. The entries are the
+same, so files already in place are kept and not downloaded again. Settings, matches and exclusions
+stay as they are.
 
 From 2.0: anime that were not found are tried again at the next check, the files of each season are
 matched anew, and long series get their endings back. Nothing is downloaded again that is already

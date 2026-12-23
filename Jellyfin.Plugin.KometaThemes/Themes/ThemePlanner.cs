@@ -59,8 +59,13 @@ public static class ThemePlanner
     /// <param name="records">Records of the folder's state file.</param>
     /// <param name="desired">Files that should exist.</param>
     /// <param name="fileExists">Tells whether a file exists, given its folder name and file name.</param>
+    /// <param name="refused">Tells whether a file comes from a version the settings now refuse; null when none is.</param>
     /// <returns>The plan.</returns>
-    public static ThemePlan Build(IReadOnlyList<ThemeRecord> records, IReadOnlyList<DesiredFile> desired, Func<string, string, bool> fileExists)
+    public static ThemePlan Build(
+        IReadOnlyList<ThemeRecord> records,
+        IReadOnlyList<DesiredFile> desired,
+        Func<string, string, bool> fileExists,
+        Func<ThemeRecord, DesiredFile, bool>? refused = null)
     {
         ArgumentNullException.ThrowIfNull(records);
         ArgumentNullException.ThrowIfNull(desired);
@@ -97,7 +102,7 @@ public static class ThemePlanner
             // A record without a known volume is taken as already right, so an upgrade never
             // re-downloads a library just because 1.x did not write the volume down.
             var volume = match.EffectiveVolume ?? want.Volume;
-            if (volume != want.Volume)
+            if (volume != want.Volume || (!want.Kept && refused?.Invoke(match, want) == true))
             {
                 plan.Download.Add((want, match));
             }
@@ -126,6 +131,11 @@ public static class ThemePlanner
     /// Turns the chosen themes into the files a folder should hold, applying the owner's overrides and
     /// giving every file a unique name.
     /// </summary>
+    /// <remarks>
+    /// A theme whose exact file name is already taken by a file KometaThemes does not manage (the
+    /// owner's own copy, or one imported from YouTube) is not downloaded next to it: the folder would
+    /// play the same song twice. Asking for the theme by hand still adds it, under a free name.
+    /// </remarks>
     /// <param name="audio">Themes chosen as songs by the settings.</param>
     /// <param name="video">Themes chosen as videos by the settings.</param>
     /// <param name="catalog">Every theme of the target, for overrides that keep a theme the settings skip.</param>
@@ -150,9 +160,8 @@ public static class ThemePlanner
             var chosen = media == MediaType.Audio ? audio : video;
             var volume = media == MediaType.Audio ? audioVolume : videoVolume;
             var directory = media == MediaType.Audio ? ThemeFileKinds.AudioDirectory : ThemeFileKinds.VideoDirectory;
-            var taken = new HashSet<string>(
-                foreignNames.TryGetValue(directory, out var foreign) ? foreign : [],
-                StringComparer.OrdinalIgnoreCase);
+            var foreign = foreignNames.TryGetValue(directory, out var names) ? names : [];
+            var taken = new HashSet<string>(foreign, StringComparer.OrdinalIgnoreCase);
 
             var picks = chosen
                 .Where(choice => state.OverrideFor(choice.Theme.Id, media) != false)
@@ -169,14 +178,31 @@ public static class ThemePlanner
 
             foreach (var (choice, kept) in picks)
             {
-                var extension = media == MediaType.Audio ? ".mp3" : VideoExtension(choice);
-                var name = ThemeNaming.Unique(ThemeNaming.FileName(choice.Code, choice.Title, extension), taken);
+                var plain = FileNameFor(choice, media);
+                if (!kept && foreign.Contains(plain, StringComparer.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var name = ThemeNaming.Unique(plain, taken);
                 taken.Add(name);
                 result.Add(new DesiredFile(choice, media, name, volume, kept));
             }
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Gets the name a theme's file has when nothing else in the folder uses it.
+    /// </summary>
+    /// <param name="choice">The theme.</param>
+    /// <param name="media">The media type.</param>
+    /// <returns>The file name.</returns>
+    public static string FileNameFor(ThemeChoice choice, MediaType media)
+    {
+        ArgumentNullException.ThrowIfNull(choice);
+        return ThemeNaming.FileName(choice.Code, choice.Title, media == MediaType.Audio ? ".mp3" : VideoExtension(choice));
     }
 
     private static string VideoExtension(ThemeChoice choice)

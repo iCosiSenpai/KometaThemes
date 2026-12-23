@@ -1,12 +1,13 @@
 <Project>
   <PropertyGroup>
-    <Version>2.1.0.0</Version>
-    <AssemblyVersion>2.1.0.0</AssemblyVersion>
-    <FileVersion>2.1.0.0</FileVersion>
+    <Version>2.2.0.0</Version>
+    <AssemblyVersion>2.2.0.0</AssemblyVersion>
+    <FileVersion>2.2.0.0</FileVersion>
     <!-- The package is always built against the oldest supported server, so one DLL loads on every
          Jellyfin 12.x. CI also builds and tests against the newer 12.x packages via this property. -->
     <JellyfinVersion Condition="'$(JellyfinVersion)' == ''">12.0.0</JellyfinVersion>
-    <JellyfinTargetAbi>12.1.0.0</JellyfinTargetAbi>
+    <!-- Written in the package's meta.json. The same as in build.yaml and in the catalog. -->
+    <JellyfinTargetAbi>12.0.0.0</JellyfinTargetAbi>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>

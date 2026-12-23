@@ -1,4 +1,4 @@
-// A stateful stand-in for the KometaThemes 2.1 API, shaped like the C# DTOs (camelCase).
+// A stateful stand-in for the KometaThemes 2.2 API, shaped like the C# DTOs (camelCase).
 // Theme data comes from real animethemes.moe responses saved as test fixtures.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -43,6 +43,9 @@ function baseLibrary() {
     if (name === 'Yuru Camp') {
       return { id: id(index), name, year: 2018, type: 'Series', seasons: 3, seasonsWithOwnThemes: 2, openings: 3, endings: 3, status: 'excluded', detail: null, manual: false, checkedUtc: hoursAgo(30) };
     }
+    if (name === 'Cowboy Bebop') {
+      return { id: id(index), name: 'Pokémon Évolutions', year: 2021, type: 'Series', seasons: 1, seasonsWithOwnThemes: 0, openings: 0, endings: 0, status: 'empty', detail: 'No theme on animethemes.moe fits your settings.', manual: false, checkedUtc: hoursAgo(2) };
+    }
     return { id: id(index), name, year: 2000 + (index % 24), type: 'Series', seasons: 1 + (index % 3), seasonsWithOwnThemes: index % 3, openings: 1 + (index % 4), endings: 1 + (index % 3), status: 'ready', detail: null, manual: false, checkedUtc: hoursAgo(2) };
   });
 }
@@ -55,12 +58,12 @@ function ranges(episodes) {
   if (!episodes) return [];
   const parsed = episodes.split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
     const [start, end] = part.split('-').map(Number);
-    return [start, end || start];
+    return [start, part.endsWith('-') ? null : end || start];
   }).sort((a, b) => a[0] - b[0]);
   const merged = [];
   for (const range of parsed) {
     const last = merged[merged.length - 1];
-    if (last && range[0] <= last[1] + 1) last[1] = Math.max(last[1], range[1]);
+    if (last && (last[1] === null || range[0] <= last[1] + 1)) last[1] = last[1] === null || range[1] === null ? null : Math.max(last[1], range[1]);
     else merged.push(range.slice());
   }
   return merged;
@@ -94,8 +97,8 @@ function themesOf(anime, saved) {
       artists,
       episodes,
       ranges: ranges(episodes),
-      audio: { wanted: has.audio !== false, bySettings: true, choice: null, file: has.audio === false ? null : `${code} - ${title}.mp3`, preview: best.video.audio.link },
-      video: { wanted: has.video !== false, bySettings: true, choice: null, file: has.video ? `${code} - ${title}.webm` : null, preview: best.video.link },
+      audio: { wanted: has.audio !== false, bySettings: true, choice: null, file: has.audio === false ? null : `${code} - ${title}.mp3`, preview: best.video.audio.link, covered: null },
+      video: { wanted: has.video !== false, bySettings: true, choice: null, file: has.video ? `${code} - ${title}.webm` : null, preview: best.video.link, covered: null },
       creditless: best.video.nc,
       overlap: best.video.overlap,
       source: best.video.source || 'Unknown',
@@ -135,7 +138,11 @@ class MockApi {
     this.library = baseLibrary();
     this.setupRequired = Boolean(options.setup);
     this.whatsNew = !this.setupRequired && options.whatsNew !== false;
-    this.check = { running: false, phase: 'idle', trigger: null, total: 0, done: 0, downloaded: 0, failed: 0, current: null, startedUtc: null, finishedUtc: hoursAgo(2), message: 'Checked 24 anime: 9 file(s) downloaded, 1 need attention' };
+    this.lastCheck = { utc: hoursAgo(2), summary: 'Checked 24 anime: 9 files downloaded, 1 needs attention' };
+    this.recovers = false;
+    this.down = Boolean(options.down);
+    this.needsUpdate = Boolean(options.needsUpdate);
+    this.check = { running: false, phase: 'idle', trigger: null, total: 0, done: 0, downloaded: 0, failed: 0, current: null, startedUtc: null, finishedUtc: hoursAgo(2), message: 'Checked 24 anime: 9 files downloaded, 1 needs attention', outcome: 'done' };
     this.overrides = {};
     this.matches = {};
     this.excluded = new Set(['b0000000-0000-0000-0000-000000000023']);
@@ -148,10 +155,10 @@ class MockApi {
       convertTimeout: 120, parallel: 2, youTube: true, ytDlpPath: null
     };
     this.activity = [
-      { timeUtc: hoursAgo(2), kind: 'Checked', itemId: null, itemName: null, message: 'Checked 24 anime: 9 file(s) downloaded, 1 need attention' },
-      { timeUtc: hoursAgo(2.1), kind: 'Downloaded', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Downloaded 5 file(s): DADDY! DADDY! DO! feat. Airi Suzuki, Kaze ni Fukarete, GIRI GIRI, Heart wa Oteage' },
-      { timeUtc: hoursAgo(2.2), kind: 'Renamed', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Renamed 3 file(s) after their songs' },
-      { timeUtc: hoursAgo(2.3), kind: 'Removed', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Removed 3 file(s) that no longer belong here' },
+      { timeUtc: hoursAgo(2), kind: 'Checked', itemId: null, itemName: null, message: 'Checked 24 anime: 9 files downloaded, 1 needs attention' },
+      { timeUtc: hoursAgo(2.1), kind: 'Downloaded', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Downloaded 5 files: DADDY! DADDY! DO! feat. Airi Suzuki, Kaze ni Fukarete, GIRI GIRI, Heart wa Oteage' },
+      { timeUtc: hoursAgo(2.2), kind: 'Renamed', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Renamed 3 files after their songs' },
+      { timeUtc: hoursAgo(2.3), kind: 'Removed', itemId: KAGUYA, itemName: 'Kaguya-sama: Love Is War', message: 'Removed 3 files no longer needed' },
       { timeUtc: hoursAgo(26), kind: 'NotFound', itemId: UNRESOLVED, itemName: 'Il prisma dell’amore', message: 'No match on animethemes.moe. Find it by hand from its page.' }
     ];
   }
@@ -165,13 +172,16 @@ class MockApi {
       pending: rows.filter((r) => r.status === 'pending').length,
       empty: rows.filter((r) => r.status === 'empty').length,
       excluded: rows.filter((r) => r.status === 'excluded').length,
-      manual: rows.filter((r) => r.manual).length
+      manual: rows.filter((r) => r.manual).length,
+      files: rows.reduce((sum, r) => sum + r.files, 0),
+      bytes: rows.reduce((sum, r) => sum + r.bytes, 0)
     };
   }
 
   libraryRows() {
     return this.library.map((row) => {
-      const copy = Object.assign({}, row);
+      const copy = Object.assign({ files: 2 * (row.openings + row.endings) }, row);
+      copy.bytes = copy.files * 23000000;
       if (this.excluded.has(row.id)) copy.status = 'excluded';
       if (this.matches[row.id]) {
         copy.manual = true;
@@ -185,9 +195,15 @@ class MockApi {
     });
   }
 
+  source() {
+    return this.down
+      ? { state: 'down', sinceUtc: hoursAgo(50), lastSuccessUtc: hoursAgo(51), error: this.needsUpdate ? 'animethemes.moe refused the request: Cannot query field "anime"' : 'animethemes.moe answered 503', needsUpdate: this.needsUpdate }
+      : { state: 'ok', sinceUtc: null, lastSuccessUtc: hoursAgo(0), error: null, needsUpdate: false };
+  }
+
   state() {
     return {
-      version: '2.1.0.0',
+      version: '2.2.0.0',
       setupRequired: this.setupRequired,
       whatsNew: this.whatsNew,
       libraries: [
@@ -197,19 +213,24 @@ class MockApi {
         { id: 'c0000000-0000-0000-0000-000000000004', name: 'Music', collectionType: 'music', selected: false }
       ],
       counts: this.counts(),
+      source: this.source(),
       sync: this.tick(),
-      lastCheck: { utc: this.check.finishedUtc, summary: this.check.message },
+      lastCheck: this.lastCheck,
       youTube: { enabled: this.settings.youTube, backend: 'bundled', available: true, error: '' }
     };
   }
 
   tick() {
-    if (this.check.running) {
+    if (this.check.running && this.down) {
+      const message = 'animethemes.moe is not answering (503). Your files are untouched; the next check tries again.';
+      Object.assign(this.check, { running: false, phase: 'idle', current: null, finishedUtc: new Date().toISOString(), message, outcome: 'failed' });
+    } else if (this.check.running) {
       this.check.done = Math.min(this.check.total, this.check.done + 3);
       this.check.phase = 'downloading';
       this.check.current = TITLES[this.check.done % TITLES.length];
       if (this.check.done >= this.check.total) {
-        Object.assign(this.check, { running: false, phase: 'idle', current: null, finishedUtc: new Date().toISOString(), message: 'Checked 24 anime: 2 file(s) downloaded, 1 need attention' });
+        Object.assign(this.check, { running: false, phase: 'idle', current: null, finishedUtc: new Date().toISOString(), message: 'Checked 24 anime: 2 files downloaded, 1 needs attention', outcome: 'done' });
+        this.lastCheck = { utc: this.check.finishedUtc, summary: this.check.message };
       }
     }
     return Object.assign({}, this.check);
@@ -244,9 +265,13 @@ class MockApi {
         this.folder(KAGUYA_S2, 'Season 2', 2, 12, 2020, this.kaguya2, { state: 'matched', method: 'premiered Apr 2020, 11 episodes', manual: false, anime: [animeDto(this.kaguya2)], window: null }, () => ({ audio: true, video: false }))
       ];
     } else if (row.id === FRIEREN) {
+      const own = this.overrides[FRIEREN + ':' + this.frieren.animethemes[0].id];
       folders = [
         this.folder(FRIEREN, 'Series', 0, 0, 2023, this.frieren, { state: 'matched', method: 'matched by you', manual: true, anime: [animeDto(this.frieren)], window: null }, (t) => ({ audio: true, video: t.type === 'OP' }))
       ];
+      // The owner's own copy of the first song has the name KometaThemes would use.
+      const song = folders[0].themes[0].audio;
+      if (!own || own.audio === null || own.audio === undefined) Object.assign(song, { wanted: false, covered: song.file, file: null });
     } else if (row.id === UNRESOLVED) {
       problem = { reason: 'Unresolved', error: 'no entry on animethemes.moe for its IDs or title', attempts: 3, nextAttemptUtc: new Date(Date.now() + 6 * 86400000).toISOString() };
       folders = [this.folder(row.id, 'Series', 0, 0, row.year, this.matches[row.id] ? this.kaguya1 : null,
@@ -283,17 +308,23 @@ class MockApi {
       if (method === 'GET') return json(this.tick());
       if (method === 'POST') {
         if (this.check.running) return json({ error: 'A check is already running.' }, 409);
-        Object.assign(this.check, { running: true, phase: 'matching', trigger: 'manual', total: 24, done: 0, downloaded: 0, failed: 0, startedUtc: new Date().toISOString() });
+        Object.assign(this.check, { running: true, phase: 'connecting', outcome: null, trigger: body && body.retryProblems ? 'retry' : 'manual', total: 24, done: 0, downloaded: 0, failed: 0, startedUtc: new Date().toISOString() });
         return json(this.check);
       }
       if (method === 'DELETE') {
-        Object.assign(this.check, { running: false, phase: 'idle', message: `Stopped after ${this.check.done} anime`, finishedUtc: new Date().toISOString() });
+        Object.assign(this.check, { running: false, phase: 'idle', message: `Stopped after ${this.check.done} anime`, outcome: 'stopped', finishedUtc: new Date().toISOString() });
         return json(this.check);
       }
     }
     if (method === 'GET' && route === 'Activity') {
       const entries = query.itemId ? this.activity.filter((e) => e.itemId === query.itemId) : this.activity;
       return json(entries.slice(0, Number(query.limit) || 50));
+    }
+    if (method === 'POST' && route === 'Source/Check') {
+      // The second try finds the site back.
+      if (this.recovers) this.down = false;
+      this.recovers = true;
+      return json(this.source());
     }
     if (method === 'POST' && route === 'Cache/Clear') return noContent();
     if (method === 'GET' && route === 'Library') return json(this.libraryRows());

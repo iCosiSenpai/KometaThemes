@@ -188,7 +188,7 @@ public sealed record AnimeDto(int Id, string Name, string Slug, int? Year, strin
 /// <param name="Title">Song title.</param>
 /// <param name="Artists">Artists.</param>
 /// <param name="Episodes">Episodes as listed.</param>
-/// <param name="Ranges">Episodes as start-end pairs.</param>
+/// <param name="Ranges">Episodes as start-end pairs; the end is null when the theme goes on to the last episode.</param>
 /// <param name="Audio">Song state.</param>
 /// <param name="Video">Video state.</param>
 /// <param name="Creditless">Whether the version is creditless.</param>
@@ -205,7 +205,7 @@ public sealed record ThemeDto(
     string? Title,
     string Artists,
     string? Episodes,
-    IReadOnlyList<int[]> Ranges,
+    IReadOnlyList<int?[]> Ranges,
     MediaStateDto Audio,
     MediaStateDto Video,
     bool Creditless,
@@ -221,7 +221,8 @@ public sealed record ThemeDto(
 /// <param name="Choice">The owner's choice: true keep, false never, null follow the settings.</param>
 /// <param name="File">The file present for it, if any.</param>
 /// <param name="Preview">Streaming link on animethemes.moe.</param>
-public sealed record MediaStateDto(bool Wanted, bool BySettings, bool? Choice, string? File, string? Preview);
+/// <param name="Covered">The owner's own file of the same name, which is why this one is not downloaded; null when there is none.</param>
+public sealed record MediaStateDto(bool Wanted, bool BySettings, bool? Choice, string? File, string? Preview, string? Covered = null);
 
 /// <summary>A file in a theme folder.</summary>
 /// <param name="Directory"><c>theme-music</c> or <c>backdrops</c>.</param>
