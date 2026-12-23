@@ -99,6 +99,56 @@ test('an unmatched anime is matched from the dialog', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Use the automatic match' })).toBeVisible();
 });
 
+test('an anime animethemes.moe does not have gets its song from a YouTube link', async ({ page }) => {
+  const errors = await open(page, { item: UNRESOLVED });
+
+  await page.getByRole('button', { name: 'Add from YouTube' }).first().click();
+  const link = page.getByLabel('Video link');
+  await expect(link).toBeFocused();
+  const search = page.getByRole('link', { name: 'Search on YouTube' });
+  await expect(search).toHaveAttribute('href', 'https://www.youtube.com/results?search_query=' + encodeURIComponent('Il prisma dell’amore opening'));
+  await page.getByLabel('Kind').selectOption('ED');
+  await expect(search).toHaveAttribute('href', /ending$/);
+  await page.getByLabel('Kind').selectOption('OP');
+
+  await link.fill('https://youtu.be/dQw4w9WgXcQ');
+  await page.getByLabel('Song title').fill('First Light');
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/YouTube'));
+  await page.locator('form').getByRole('button', { name: 'Add from YouTube' }).click();
+  expect((await request).postDataJSON()).toMatchObject({ url: 'https://youtu.be/dQw4w9WgXcQ', type: 'OP', sequence: 1, title: 'First Light', format: 'audio' });
+
+  // Nothing is left to do for it, and the next opening is number 2.
+  await expect(page.getByRole('heading', { name: 'Plays the songs you added' })).toBeVisible();
+  await expect(page.getByLabel('Number')).toHaveValue('2');
+  await page.getByRole('button', { name: 'Library' }).click();
+  await expect(page.getByRole('button', { name: /^Il prisma dell’amore/ })).toHaveAccessibleName(/1 opening\. Ready$/);
+  expect(errors).toEqual([]);
+});
+
+test('YouTube links are turned on from the page of the anime, after saying what it means', async ({ page }) => {
+  await open(page, { item: UNRESOLVED, reset: 'youTube=0' });
+  await expect(page.getByText('Add a song from YouTube')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Add from YouTube' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add songs from YouTube links?' });
+  await expect(dialog).toContainText('may not be allowed');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByLabel('Video link')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Add from YouTube' }).click();
+  const request = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/Settings'));
+  await dialog.getByRole('button', { name: 'Turn on and continue' }).click();
+  const sent = (await request).postDataJSON();
+  expect(sent.youTube).toBe(true);
+  expect(sent.libraryIds).toHaveLength(1);
+  await expect(page.getByLabel('Video link')).toBeFocused();
+
+  // Settings knows too, with nothing left to save.
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(page.getByLabel(/Allow adding songs from YouTube links/)).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Save' })).toBeHidden();
+});
+
 test('the dialog closes with Escape, stops the preview and gives focus back', async ({ page }) => {
   await open(page, { item: KAGUYA });
   await page.getByRole('button', { name: 'Exclude' }).click();

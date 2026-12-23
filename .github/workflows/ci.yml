@@ -13,12 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        jellyfin: ['12.0.0', '12.1.0', '12.2.0']
+        jellyfin: ['12.0.0', '12.1.0', '12.2.0', '12.3.0', '12.4.0']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
       - name: ffmpeg for the installer tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Versions agree
@@ -29,7 +29,7 @@ jobs:
         run: dotnet test --no-build -c Release -p:JellyfinVersion=${{ matrix.jellyfin }} --logger "trx;LogFileName=test-results.trx"
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ matrix.jellyfin }}
           path: '**/TestResults/*.trx'
@@ -38,8 +38,8 @@ jobs:
     name: Browser and accessibility
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 20.18.2
           cache: npm
@@ -48,7 +48,7 @@ jobs:
       - run: npm run test:browser
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: |
@@ -61,10 +61,10 @@ jobs:
     needs: [backend, browser]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
       # Always against the oldest supported server, so one DLL loads on every Jellyfin 12.x.
       - name: Build against Jellyfin 12.0.0
         run: dotnet build Jellyfin.Plugin.KometaThemes/Jellyfin.Plugin.KometaThemes.csproj -c Release -p:JellyfinVersion=12.0.0
@@ -83,7 +83,7 @@ jobs:
             exit 1
           fi
           md5sum artifacts/KometaThemes.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: KometaThemes-plugin
           path: artifacts/KometaThemes.zip

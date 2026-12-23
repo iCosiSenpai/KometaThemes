@@ -8,6 +8,7 @@ using Jellyfin.Plugin.KometaThemes.AnimeThemes;
 using Jellyfin.Plugin.KometaThemes.Api;
 using Jellyfin.Plugin.KometaThemes.Configuration;
 using Jellyfin.Plugin.KometaThemes.Library;
+using Jellyfin.Plugin.KometaThemes.Models;
 using Jellyfin.Plugin.KometaThemes.Resolving;
 using Jellyfin.Plugin.KometaThemes.Themes;
 using MediaBrowser.Controller.Entities;
@@ -46,6 +47,15 @@ public sealed record ItemReport(Resolution Resolution, FolderResult? Root, IRead
 
     /// <summary>Gets a value indicating whether animethemes.moe did not answer for some of its folders, which were left as they are.</summary>
     public bool Unavailable => Resolution.State == MatchState.Unavailable || Seasons.Any(s => s.Resolution.State == MatchState.Unavailable);
+
+    /// <summary>Gets a value indicating whether the owner added songs of their own, from YouTube.</summary>
+    public bool HasImports { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the owner has something to do: files that failed, or no entry on
+    /// animethemes.moe and no song added in its place.
+    /// </summary>
+    public bool NeedsAttention => Failed > 0 || (Resolution.State == MatchState.NotFound && !HasImports);
 
     /// <summary>Gets every error message.</summary>
     public IEnumerable<string> Errors => (Root?.Errors ?? []).Concat(Seasons.SelectMany(s => s.Result?.Errors ?? []));
@@ -192,13 +202,15 @@ public sealed class ItemProcessor
             case MatchState.NotFound:
             case MatchState.Inherit:
                 var first = _problems.Get(owner.Id) == null;
+                var imports = await HasImportsAsync(owner, cancellationToken).ConfigureAwait(false);
                 _problems.Record(owner, ProblemKind.Unresolved, resolution.Method);
-                if (first)
+                if (first && !imports)
                 {
                     _activity.Add(ActivityKind.NotFound, owner.Id, owner.Name, "No match on animethemes.moe. Find it by hand from its page.");
                 }
 
-                return await ProcessChosenSeasonsAsync(owner, resolution, config, redownload, cancellationToken).ConfigureAwait(false);
+                var chosen = await ProcessChosenSeasonsAsync(owner, resolution, config, redownload, cancellationToken).ConfigureAwait(false);
+                return chosen with { HasImports = imports };
         }
 
         var targets = _targets.For(owner);
@@ -296,6 +308,21 @@ public sealed class ItemProcessor
         }
 
         return await ProcessAsync(owner, resolution, config, false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> HasImportsAsync(BaseItem owner, CancellationToken cancellationToken)
+    {
+        var targets = _targets.For(owner);
+        foreach (var folder in targets.Seasons.Select(s => s.Folder).Append(targets.Root).OfType<ThemeFolder>())
+        {
+            var state = await _store.PeekAsync(folder.Folder, cancellationToken).ConfigureAwait(false);
+            if (state.Records.Any(r => r.Source == ThemeSource.YouTube))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -26,7 +26,7 @@ versions when the site's REST API was switched off; 2.2 reads the GraphQL API th
 
 animethemes.moe has no entry for its IDs or title. Open it and use **Find a match**: search by the
 Japanese or English title and pick the entry whose year and format match. Not every anime is on
-animethemes.moe; for those, enable YouTube import and add the song from a link.
+animethemes.moe; for those, press **Add from YouTube** and paste a link. The anime then counts as ready.
 
 KometaThemes retries such anime by itself after 1, 3, 7 and then every 30 days, and at once if
 the anime's titles or IDs change in Jellyfin. **Try all again**, in the *Needs attention* filter,

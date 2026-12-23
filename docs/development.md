@@ -28,7 +28,8 @@ variables, so it follows the user's theme.
 
 ## Build and test
 
-Requires the .NET 10 SDK, Node 20 and ffmpeg (for the installer tests).
+Requires the .NET SDK of `global.json` (10.0.405 or a later 10.0.4xx), Node 20 and ffmpeg (for the
+installer tests). CI installs the same SDK: a different one has different analyzers, and they are errors.
 
 ```bash
 dotnet build -c Release
@@ -37,7 +38,7 @@ npm ci && npx playwright install chromium
 npm run test:browser          # page, ♪ button, axe WCAG 2.1 AA in Dark and Light
 ```
 
-Build against a newer server API with `-p:JellyfinVersion=12.2.0`. Releases are always built
+Build against a newer server API with `-p:JellyfinVersion=12.4.0`. Releases are always built
 against 12.0.0, the oldest supported server.
 
 `tests/browser/server.js` serves the page in a shell that imitates Jellyfin's dashboard, with a
@@ -46,9 +47,22 @@ Run it with `node tests/browser/server.js` and open `http://127.0.0.1:4173/web/h
 `/__reset?down=1` puts the mock in an outage, `&needsUpdate=1` makes it one that needs an update, and
 `/__reset?setup=1` starts from a new install.
 
+`LiveSourceTests` ask the real animethemes.moe with the plugin's own client, and are skipped unless
+`KT_LIVE=1` is set:
+
+```bash
+KT_LIVE=1 dotnet test -c Release --filter "Category=Live"
+```
+
+The `animethemes.moe` workflow runs them every Monday, and can be started by hand from the Actions tab.
+When it fails, GitHub e-mails whoever last changed its schedule. GitHub pauses scheduled workflows
+after 60 days without activity in the repository; it says so by e-mail, and the Actions tab turns
+them back on.
+
 The `graphql-*.json` fixtures are answers of the live API to the client's own queries. The other
 fixtures were saved from the REST API: tests compare the two, so that a file on disk still refers to
 the same theme.
+
 ## Releases
 
 See `AGENTS.md`: version in `Directory.Build.props`, `configPage.html`, `kometa.js`,

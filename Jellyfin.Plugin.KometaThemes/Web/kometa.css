@@ -266,6 +266,8 @@
 .kt-page .kt-group-choices { display: grid; gap: 12px; }
 .kt-page .kt-group-choices[inert] { opacity: 0.45; }
 .kt-page .kt-inline { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+.kt-page .kt-inline--link { align-items: flex-end; }
+.kt-page .kt-inline--link .kt-field { flex: 1 1 260px; }
 .kt-page .kt-radio { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
 .kt-page .kt-radio input { accent-color: var(--kt-accent); width: 18px; height: 18px; }
 .kt-page .kt-range { display: flex; gap: 12px; align-items: center; }

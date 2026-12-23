@@ -186,6 +186,12 @@ public sealed class LibraryIndex : IDisposable
         {
             status = "excluded";
         }
+        else if (problem?.Reason == ProblemKind.Unresolved && records.Any(r => r.Source == ThemeSource.YouTube))
+        {
+            // The owner filled the gap by hand: nothing is left to do, and the checks keep looking.
+            status = "ready";
+            detail = "Not on animethemes.moe. Plays the songs you added.";
+        }
         else if (problem?.Reason == ProblemKind.Unresolved)
         {
             status = "attention";

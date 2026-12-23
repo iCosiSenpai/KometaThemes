@@ -42,7 +42,8 @@ No account or API key is needed.
   a record of them next to the media. A song you added yourself is not downloaded a second time.
 - **Calm when the site is down.** If animethemes.moe does not answer, the page says so and nothing
   is changed: no file is removed and no anime is marked as not found.
-- **YouTube, when needed.** For a song animethemes.moe does not have, paste a YouTube link.
+- **YouTube, when needed.** For a song animethemes.moe does not have, paste a YouTube link. An anime
+  without a match has an **Add from YouTube** button, and counts as ready once its songs are there.
 - **A ♪ button on item pages** shows the songs of that page and opens its KometaThemes page.
 
 ## Requirements

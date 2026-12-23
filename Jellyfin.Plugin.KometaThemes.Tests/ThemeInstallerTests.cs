@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.KometaThemes.Tests;
 /// </summary>
 public sealed class ThemeInstallerTests : IDisposable
 {
-    private static readonly string? Ffmpeg = Find("ffmpeg");
+    internal static readonly string? Ffmpeg = Find("ffmpeg");
     private static readonly string? Ffprobe = Find("ffprobe");
 
     private readonly TempFolder _temp = TestSupport.TempFolder();
@@ -35,7 +35,7 @@ public sealed class ThemeInstallerTests : IDisposable
             .Select(dir => Path.Combine(dir, name))
             .FirstOrDefault(File.Exists);
 
-    private void Generate(string args)
+    private static void Generate(string args)
     {
         using var process = Process.Start(new ProcessStartInfo(Ffmpeg!, "-nostdin -loglevel error -y " + args) { RedirectStandardError = true })!;
         process.WaitForExit();
@@ -43,8 +43,12 @@ public sealed class ThemeInstallerTests : IDisposable
     }
 
     private (ThemeInstaller Installer, PluginConfiguration Config) Build(Action<string, CancellationToken>? onRequest = null)
+        => Build(_temp.Path, onRequest);
+
+    /// <summary>An installer that downloads generated media with the real ffmpeg.</summary>
+    internal static (ThemeInstaller Installer, PluginConfiguration Config) Build(string root, Action<string, CancellationToken>? onRequest = null)
     {
-        var media = Path.Combine(_temp.Path, "source");
+        var media = Path.Combine(root, "source");
         Directory.CreateDirectory(media);
         var ogg = Path.Combine(media, "a.ogg");
         var webm = Path.Combine(media, "v.webm");

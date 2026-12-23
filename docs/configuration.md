@@ -42,7 +42,7 @@ The full check follows **Dashboard → Scheduled tasks → Check anime themes** 
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Allow adding songs from YouTube links [`EnableYouTubeImport`] | off | Shows the YouTube form on anime pages. |
+| Allow adding songs from YouTube links [`EnableYouTubeImport`] | off | Shows the YouTube form on anime pages. **Add from YouTube**, on the page of an anime without a match, offers to turn it on. |
 | yt-dlp path [`YtDlpPath`] | empty | Empty uses yt-dlp when installed, otherwise the bundled extractor. |
 
 ## Advanced

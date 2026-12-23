@@ -65,7 +65,7 @@
 ## Jellyfin
 
 - Jellyfin **12.0 or newer only** (.NET 10, `Jellyfin.Controller`/`Jellyfin.Model` `$(JellyfinVersion)`,
-  default 12.0.0, `targetAbi` 12.0.0.0). CI builds and tests against 12.0, 12.1 and 12.2.
+  default 12.0.0, `targetAbi` 12.0.0.0). CI builds and tests against 12.0 to 12.4.
 - Production runs in container `jellyfin`; its config is `/volume1/docker/media/jellyfin/config`.
   Logs: `/volume1/docker/media/jellyfin/config/log/log_YYYYMMDD.log` (read only).
 - Disposable test server: at most **one** container at a time from an image already on disk

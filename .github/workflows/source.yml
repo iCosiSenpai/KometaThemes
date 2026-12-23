@@ -1,0 +1,40 @@
+name: animethemes.moe
+
+# Asks the live site what the plugin asks it. In November 2026 its API was switched off and nobody
+# noticed for weeks; a failure here reaches the owner by e-mail within days.
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: The site still answers the plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KT_LIVE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build -c Release Jellyfin.Plugin.KometaThemes.Tests
+      # Three tries: a short outage of the site is not news.
+      - name: Ask the site
+        run: |
+          for try in 1 2 3; do
+            if dotnet test --no-build -c Release Jellyfin.Plugin.KometaThemes.Tests --filter "Category=Live" -- RunConfiguration.TreatNoTestsAsError=true; then
+              exit 0
+            fi
+            if [ "$try" != 3 ]; then
+              echo "::warning::Try $try failed; the next one is in 10 minutes."
+              sleep 600
+            fi
+          done
+          echo "::error::animethemes.moe does not answer the way KometaThemes needs. See the failed tests above."
+          exit 1

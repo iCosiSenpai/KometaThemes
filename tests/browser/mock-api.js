@@ -145,6 +145,7 @@ class MockApi {
     this.check = { running: false, phase: 'idle', trigger: null, total: 0, done: 0, downloaded: 0, failed: 0, current: null, startedUtc: null, finishedUtc: hoursAgo(2), message: 'Checked 24 anime: 9 files downloaded, 1 needs attention', outcome: 'done' };
     this.overrides = {};
     this.matches = {};
+    this.imports = {};
     this.excluded = new Set(['b0000000-0000-0000-0000-000000000023']);
     this.settings = {
       libraryIds: this.setupRequired ? [] : ['c0000000-0000-0000-0000-000000000001'],
@@ -152,7 +153,7 @@ class MockApi {
       video: { enabled: !this.setupRequired, amount: 'all', openings: true, endings: true, skipOverlaps: true, creditlessOnly: true, volume: 50 },
       maxPerFolder: 5, perSeason: true, autoOnAdd: true, cleanupOnRemove: false, titleFallback: true, titleThreshold: 80,
       providerPriority: ['AniDB', 'AniList', 'MyAnimeList', 'Kitsu'], rateLimit: 60, matchCacheDays: 7, missCacheHours: 24,
-      convertTimeout: 120, parallel: 2, youTube: true, ytDlpPath: null
+      convertTimeout: 120, parallel: 2, youTube: options.youTube !== '0', ytDlpPath: null
     };
     this.activity = [
       { timeUtc: hoursAgo(2), kind: 'Checked', itemId: null, itemName: null, message: 'Checked 24 anime: 9 files downloaded, 1 needs attention' },
@@ -191,6 +192,13 @@ class MockApi {
           copy.endings = 2;
         }
       }
+      const added = this.imports[row.id] || [];
+      if (copy.status === 'attention' && added.length) {
+        copy.status = 'ready';
+        copy.openings = added.filter((file) => file.code.startsWith('OP')).length;
+        copy.endings = added.length - copy.openings;
+        copy.files = added.length;
+      }
       return copy;
     });
   }
@@ -203,7 +211,7 @@ class MockApi {
 
   state() {
     return {
-      version: '2.2.0.0',
+      version: '2.2.1.0',
       setupRequired: this.setupRequired,
       whatsNew: this.whatsNew,
       libraries: [
@@ -282,6 +290,7 @@ class MockApi {
     } else {
       folders = [this.folder(row.id, row.type === 'Movie' ? 'Movie' : 'Series', 0, 0, row.year, this.frieren, { state: 'matched', method: 'AniDB ID 17617', manual: false, anime: [animeDto(this.frieren)], window: null })];
     }
+    for (const folder of folders) folder.files.push(...(this.imports[folder.itemId] || []));
     return { id: row.id, name: row.name, year: row.year, type: row.type, summary, problem, folders, note: null };
   }
 
@@ -388,7 +397,9 @@ class MockApi {
         return json(found.map((a, i) => animeDto(a, 100 - i * 20)));
       }
       if (action === 'YouTube' && method === 'POST') {
+        if (!this.settings.youTube) return json({ error: 'YouTube import is off. Turn it on in Settings.' }, 400);
         if (!/youtu/.test(body.url || '')) return json({ error: 'That is not a YouTube video link. Paste a youtube.com or youtu.be link.' }, 400);
+        (this.imports[itemId] = this.imports[itemId] || []).push({ directory: 'theme-music', fileName: `${body.type}${body.sequence} - ${body.title || 'Video title'}.mp3`, source: 'youtube', title: body.title || 'Video title', artists: null, code: `${body.type}${body.sequence}`, size: 2100000 });
         return json(this.detail(owner));
       }
     }

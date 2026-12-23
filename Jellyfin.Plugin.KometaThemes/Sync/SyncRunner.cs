@@ -263,7 +263,7 @@ public sealed class SyncRunner : IDisposable
                         var report = await _processor.ProcessAsync(item, resolutions[item.Id], config, false, cancellationToken).ConfigureAwait(false);
                         downloaded += report.Downloaded;
                         unavailable += report.Unavailable ? 1 : 0;
-                        if (report.Failed > 0 || report.Resolution.State is MatchState.NotFound)
+                        if (report.NeedsAttention)
                         {
                             problems++;
                         }

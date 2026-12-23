@@ -7,7 +7,7 @@
  * from the library, and are never parsed as HTML.
  */
 
-const VERSION = '2.2.0.0';
+const VERSION = '2.2.1.0';
 const PAGE = 'KometaThemes';
 const LIBRARY_PAGE_SIZE = 100;
 const SECTIONS = [['library', 'Library'], ['activity', 'Activity'], ['settings', 'Settings']];
@@ -931,11 +931,16 @@ class KometaPage {
         }
         if (detail.problem && !excluded) {
             const unresolved = detail.problem.reason === 'Unresolved';
-            main.appendChild(this.note('warn',
-                unresolved ? 'No match on animethemes.moe yet' : 'Some files could not be downloaded',
-                [sentence(detail.problem.error), nextTry(detail.problem.nextAttemptUtc)].filter(Boolean).join(' '),
+            // The owner added songs in its place: nothing is left to do.
+            const filled = unresolved && summary.status === 'ready';
+            main.appendChild(this.note(filled ? 'info' : 'warn',
+                filled ? 'Plays the songs you added' : unresolved ? 'No match on animethemes.moe yet' : 'Some files could not be downloaded',
+                [filled ? 'animethemes.moe has no entry for this anime yet.' : sentence(detail.problem.error), nextTry(detail.problem.nextAttemptUtc)].filter(Boolean).join(' '),
                 unresolved
-                    ? [h('button', { class: 'kt-btn', type: 'button', dataset: { focus: 'match-note' }, on: { click: () => this.openMatch(detail.folders[0] || null) } }, icon('search'), 'Find a match')]
+                    ? [
+                        h('button', { class: filled ? 'kt-btn kt-btn--ghost' : 'kt-btn', type: 'button', dataset: { focus: 'match-note' }, on: { click: () => this.openMatch(detail.folders[0] || null) } }, icon('search'), 'Find a match'),
+                        detail.folders.length ? h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', dataset: { focus: 'youtube-note' }, on: { click: () => this.addFromYouTube() } }, icon('add'), 'Add from YouTube') : null
+                    ].filter(Boolean)
                     : [h('button', { class: 'kt-btn', type: 'button', on: { click: (e) => this.checkItem(e.currentTarget, false) } }, 'Try again')]));
         }
         if (detail.note) main.appendChild(this.note('warn', 'Themes cannot be added here', detail.note));
@@ -1273,13 +1278,25 @@ class KometaPage {
     youTubeForm(folder) {
         const url = h('input', { class: 'kt-input', id: `kt-yt-url-${folder.itemId}`, name: 'url', type: 'url', inputmode: 'url', required: true, placeholder: 'https://www.youtube.com/watch?v=…', autocomplete: 'off', spellcheck: 'false' });
         const type = h('select', { id: `kt-yt-type-${folder.itemId}` }, h('option', { value: 'OP', text: 'Opening' }), h('option', { value: 'ED', text: 'Ending' }));
-        const sequence = h('input', { class: 'kt-input kt-number', id: `kt-yt-seq-${folder.itemId}`, name: 'sequence', type: 'number', inputmode: 'numeric', min: '1', max: '99', value: '1' });
+        // The first number no other song of the folder has.
+        const free = (kind) => 1 + Math.max(0, ...[...folder.files, ...folder.themes].map((item) => (String(item.code || '').startsWith(kind) ? parseInt(item.code.slice(2), 10) || 1 : 0)));
+        const sequence = h('input', { class: 'kt-input kt-number', id: `kt-yt-seq-${folder.itemId}`, name: 'sequence', type: 'number', inputmode: 'numeric', min: '1', max: '99', value: String(free('OP')) });
         const title = h('input', { class: 'kt-input', id: `kt-yt-title-${folder.itemId}`, name: 'title', type: 'text', autocomplete: 'off', placeholder: 'Gurenge…' });
         const format = h('select', { id: `kt-yt-format-${folder.itemId}` }, h('option', { value: 'audio', text: 'Song' }), h('option', { value: 'video', text: 'Video' }), h('option', { value: 'both', text: 'Song and video' }));
         const submit = h('button', { class: 'kt-btn', type: 'submit' }, icon('add'), 'Add from YouTube');
+        const find = h('a', { class: 'kt-btn kt-btn--quiet', target: '_blank', rel: 'noopener noreferrer' }, icon('search'), 'Search on YouTube');
+        const lookFor = () => {
+            const words = [this.state.detail.name, folder.seasonNumber > 1 ? `season ${folder.seasonNumber}` : null, type.value === 'ED' ? 'ending' : 'opening'].filter(Boolean).join(' ');
+            find.href = `https://www.youtube.com/results?search_query=${encodeURIComponent(words)}`;
+        };
+        lookFor();
+        type.addEventListener('change', () => {
+            sequence.value = String(free(type.value));
+            lookFor();
+        });
         const form = h('form', { class: 'kt-form', style: 'gap:12px' },
             h('p', { class: 'kt-help', text: 'For songs animethemes.moe does not have. Only add videos you are allowed to download.' }),
-            this.field('Video link', url),
+            h('div', { class: 'kt-inline kt-inline--link' }, this.field('Video link', url), find),
             h('div', { class: 'kt-inline' }, this.field('Kind', type), this.field('Number', sequence), this.field('Save as', format)),
             this.field('Song title', title, 'Leave it empty to use the video title.'),
             h('div', {}, submit));
@@ -1290,6 +1307,48 @@ class KometaPage {
             if (detail) this.refreshItem(detail, 'Added from YouTube.');
         });
         return h('details', { class: 'kt-fold', dataset: { fold: 'youtube' } }, h('summary', { text: 'Add a song from YouTube', dataset: { focus: 'youtube' } }), form);
+    }
+
+    /* From an anime animethemes.moe does not have straight to the link field, turning YouTube links on if needed. */
+    addFromYouTube() {
+        const youTube = this.state.overview.youTube;
+        if (youTube.enabled) {
+            this.openYouTubeForm();
+            return;
+        }
+
+        this.dialog('Add songs from YouTube links?', (body, foot, close) => {
+            body.append(
+                h('p', { text: 'This turns on “Allow adding songs from YouTube links”, for every anime. You can turn it off in Settings.' }),
+                h('p', { class: 'kt-help', text: 'Downloading from YouTube may not be allowed for every video or in every country. Only add videos you are allowed to download.' }));
+            if (!youTube.available && youTube.error) body.appendChild(h('p', { class: 'kt-problem', text: youTube.error }));
+            const allow = h('button', { class: 'kt-btn', type: 'button' }, 'Turn on and continue');
+            allow.addEventListener('click', async () => {
+                const saved = await this.busy(allow, async () => {
+                    const settings = await api('GET', 'Settings');
+                    settings.youTube = true;
+                    return api('POST', 'Settings', { body: settings });
+                });
+                if (!saved) return;
+                // Settings may be open with changes of their own: only this one is known to be saved.
+                for (const settings of [this.state.settings, this.state.savedSettings]) if (settings) settings.youTube = true;
+                this.state.overview.youTube.enabled = true;
+                close();
+                this.showDetail(null);
+                this.openYouTubeForm();
+                this.announce('Songs can now be added from YouTube links.');
+            });
+            foot.append(h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: close } }, 'Cancel'), allow);
+        });
+    }
+
+    openYouTubeForm() {
+        if (this.state.folderIndex !== 0) this.showFolder(0);
+        const fold = this.panel.querySelector('details[data-fold="youtube"]');
+        if (!fold) return;
+        fold.open = true;
+        fold.scrollIntoView({ block: 'center' });
+        fold.querySelector('input[name="url"]').focus({ preventScroll: true });
     }
 
     field(label, control, help) {
@@ -1432,6 +1491,12 @@ class KometaPage {
                     clear(results);
                     if (!found.length) {
                         results.appendChild(h('p', { class: 'kt-muted', text: 'Nothing found. Try the Japanese or English title, or fewer words.' }));
+                        if (!isSeason && detail.folders.length && detail.folders[0].match.state === 'notFound') {
+                            results.appendChild(h('div', { class: 'kt-row-actions' }, h('button', { class: 'kt-btn kt-btn--ghost', type: 'button', on: { click: () => {
+                                close();
+                                this.addFromYouTube();
+                            } } }, icon('add'), 'Add its songs from YouTube')));
+                        }
                         return;
                     }
                     found.forEach((anime, index) => results.appendChild(this.resultRow(anime, index === 0, target, close)));

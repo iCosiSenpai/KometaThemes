@@ -3,6 +3,7 @@ const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
 
 const KAGUYA = 'a0000000-0000-0000-0000-000000000001';
+const UNRESOLVED = 'a0000000-0000-0000-0000-000000000003';
 
 async function open(page, query, reset) {
   await page.request.get('/__reset' + (reset ? '?' + reset : ''));
@@ -42,6 +43,15 @@ for (const theme of ['dark', 'light']) {
       await open(page, `${prefix}item=${KAGUYA}`);
       await page.getByRole('button', { name: 'Change match' }).click();
       await expect(page.locator('.kt-result')).not.toHaveCount(0);
+      await audit(page);
+    });
+
+    test('unmatched anime and YouTube', async ({ page }) => {
+      await open(page, `${prefix}item=${UNRESOLVED}`, 'youTube=0');
+      await page.getByRole('button', { name: 'Add from YouTube' }).click();
+      await audit(page);
+      await page.getByRole('button', { name: 'Turn on and continue' }).click();
+      await expect(page.getByLabel('Video link')).toBeFocused();
       await audit(page);
     });
 
