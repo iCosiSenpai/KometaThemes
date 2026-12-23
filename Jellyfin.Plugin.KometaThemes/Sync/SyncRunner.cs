@@ -133,6 +133,7 @@ public sealed class SyncRunner : IDisposable
             }
 
             _current = new CancellationTokenSource();
+            _status = Starting("manual");
         }
 
         var token = _current.Token;
@@ -178,6 +179,7 @@ public sealed class SyncRunner : IDisposable
 
             linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _current = linked;
+            _status = Starting("schedule");
         }
 
         await RunOwnedAsync("schedule", false, progress, linked.Token).ConfigureAwait(false);
@@ -212,9 +214,13 @@ public sealed class SyncRunner : IDisposable
         }
     }
 
+    // Set together with the lock on the check: whoever started it reads "running" at once.
+    private static SyncStatus Starting(string trigger)
+        => new(true, "connecting", trigger, 0, 0, 0, 0, null, DateTime.UtcNow, null, null);
+
     private async Task RunOwnedAsync(string trigger, bool retryProblems, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var started = DateTime.UtcNow;
+        var started = Status.StartedUtc;
         var downloaded = 0;
         var problems = 0;
         var unavailable = 0;
@@ -224,7 +230,6 @@ public sealed class SyncRunner : IDisposable
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-            SetStatus(new SyncStatus(true, "connecting", trigger, 0, 0, 0, 0, null, started, null, null));
             try
             {
                 await _client.PingAsync(cancellationToken).ConfigureAwait(false);

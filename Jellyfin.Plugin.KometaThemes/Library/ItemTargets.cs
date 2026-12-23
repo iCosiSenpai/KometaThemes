@@ -107,21 +107,30 @@ public sealed class ItemTargetFinder
             Recursive = true,
         });
 
-        var firstAired = season.PremiereDate
-            ?? FirstAired(season.IndexNumber, episodes.Select(e => (e.ParentIndexNumber, e.PremiereDate)).ToList());
+        var firstAired = FirstAired(season.IndexNumber, season.PremiereDate, episodes.Select(e => (e.ParentIndexNumber, e.PremiereDate)).ToList());
         var year = firstAired?.Year ?? season.ProductionYear;
         return new LibrarySeason(season.IndexNumber ?? 0, year, firstAired?.Month, episodes.Count);
     }
 
     /// <summary>
-    /// The first air date of a season's episodes. A file with an odd name in the folder can be read as an
-    /// episode of another season, years away: those count only when nothing else has a date.
+    /// When a season first aired: its own date, or its first episode's. A file with an odd name in the folder
+    /// can be read as an episode of another season, years away: those count only when nothing else has a date.
     /// </summary>
+    /// <remarks>
+    /// Jellyfin fills in a season without a date with the earliest one in its folder, such an episode's
+    /// included, whenever it refreshes the folder. Writing themes there is enough to cause it, and the season
+    /// would lose its match, and the files just downloaded, at the next check.
+    /// </remarks>
     /// <param name="season">The season's number.</param>
+    /// <param name="premiere">The season's date in Jellyfin.</param>
     /// <param name="episodes">Season number and air date of the episodes in its folder.</param>
     /// <returns>The date, or null.</returns>
-    internal static DateTime? FirstAired(int? season, IReadOnlyList<(int? Season, DateTime? Aired)> episodes)
-        => episodes.Where(e => e.Season == season).Min(e => e.Aired) ?? episodes.Min(e => e.Aired);
+    internal static DateTime? FirstAired(int? season, DateTime? premiere, IReadOnlyList<(int? Season, DateTime? Aired)> episodes)
+    {
+        var own = episodes.Where(e => e.Season == season).Min(e => e.Aired);
+        var borrowed = premiere < own && episodes.Any(e => e.Season != season && e.Aired?.Date == premiere?.Date);
+        return (borrowed ? own : premiere ?? own) ?? episodes.Min(e => e.Aired);
+    }
 
     private static string? Folder(BaseItem item)
     {

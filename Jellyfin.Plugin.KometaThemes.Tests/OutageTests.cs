@@ -171,6 +171,28 @@ public sealed class OutageTests : IDisposable
         Assert.Equal(ActivityKind.Failed, Assert.Single(activity.Latest(10)).Kind);
     }
 
+    [Fact]
+    public async Task AStartedCheck_IsRunningAtOnce()
+    {
+        using var activity = new ActivityLog(TestSupport.Paths(_temp.Path), NullLogger<ActivityLog>.Instance);
+        using var runner = new SyncRunner(DeadSource(), _health, null!, null!, null!, null!, activity, new Library.LibraryIndex(null!, null!, null!, null!), NullLogger<SyncRunner>.Instance);
+
+        // The answer to "Check now" is this status: the page follows the check only when it says so.
+        var before = DateTime.UtcNow;
+        Assert.True(runner.TryStart(false));
+        var status = runner.Status;
+        Assert.Equal("manual", status.Trigger);
+        Assert.True(status.StartedUtc >= before);
+        Assert.True(status.Running || status.FinishedUtc != null);
+
+        for (var i = 0; i < 500 && runner.Status.Running; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal((false, "failed", status.StartedUtc), (runner.Status.Running, runner.Status.Outcome, runner.Status.StartedUtc));
+    }
+
     [Theory]
     [InlineData(179, 0, 0, 0, "Checked 179 anime: nothing new to download")]
     [InlineData(10, 1, 1, 0, "Checked 10 anime: 1 file downloaded, 1 needs attention")]

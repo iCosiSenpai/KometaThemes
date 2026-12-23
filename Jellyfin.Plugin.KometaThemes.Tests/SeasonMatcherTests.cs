@@ -93,9 +93,24 @@ public class SeasonMatcherTests
 
         // The same library once the misnamed file no longer sets the date.
         DateTime? Day(int year, int month) => new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
-        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, [(1, Day(2005, 7)), (17, Day(2023, 7)), (17, Day(2022, 10)), (17, null)]));
-        Assert.Equal(Day(2005, 7), ItemTargetFinder.FirstAired(17, [(1, Day(2005, 7)), (null, null)]));
-        Assert.Null(ItemTargetFinder.FirstAired(17, []));
+        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, null, [(1, Day(2005, 7)), (17, Day(2023, 7)), (17, Day(2022, 10)), (17, null)]));
+        Assert.Equal(Day(2005, 7), ItemTargetFinder.FirstAired(17, null, [(1, Day(2005, 7)), (null, null)]));
+        Assert.Null(ItemTargetFinder.FirstAired(17, null, []));
+    }
+
+    [Fact]
+    public void ADateJellyfinTookFromAnotherSeasonsEpisode_IsNotTheSeasonsOwn()
+    {
+        static DateTime? Day(int year, int month, int hour = 0) => new DateTime(year, month, 1, hour, 0, 0, DateTimeKind.Utc);
+
+        // Season 17 had no date until Jellyfin refreshed its folder, then got the misnamed file's.
+        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, Day(2005, 7), [(1, Day(2005, 7, 5)), (1, Day(2005, 8)), (17, Day(2022, 10))]));
+
+        // Any other date is the season's own: from its metadata, even before the first episode in the library.
+        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, Day(2022, 10), [(1, Day(2005, 7)), (17, Day(2023, 7))]));
+        Assert.Equal(Day(2022, 10), ItemTargetFinder.FirstAired(17, Day(2022, 10), [(1, Day(2023, 7)), (17, Day(2022, 10))]));
+        Assert.Equal(Day(2005, 7), ItemTargetFinder.FirstAired(17, Day(2005, 7), [(1, Day(2005, 7)), (17, null)]));
+        Assert.Equal(Day(2005, 7), ItemTargetFinder.FirstAired(17, Day(2005, 7), []));
     }
 
     [Fact]

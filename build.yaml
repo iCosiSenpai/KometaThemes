@@ -1,7 +1,7 @@
 ---
 name: "KometaThemes"
 guid: "48c98707-45d1-43ac-94b8-f74d875ad29c"
-version: "2.2.1.0"
+version: "2.2.1.1"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Anime openings and endings on Jellyfin."
@@ -15,6 +15,9 @@ artifacts:
   - "Jellyfin.Plugin.KometaThemes.dll"
   - "YoutubeExplode.dll"
 changelog: |-
+  v2.2.1.1
+  - Fix: a season could lose its match, and the themes just downloaded for it, once Jellyfin refreshed its folder: a misnamed episode in there gave the season the date of another one (Bleach: Thousand-Year Blood War).
+  - Fix: after Check now the page could show no check running for up to half a minute.
   v2.2.1.0
   - New: an anime animethemes.moe does not have gets an Add from YouTube button. It opens the link field, with a YouTube search for the anime next to it, and offers to turn YouTube links on if they are off.
   - New: an anime without a match counts as ready once you added its songs, and the checks keep looking for it.

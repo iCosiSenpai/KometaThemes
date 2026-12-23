@@ -211,7 +211,7 @@ class MockApi {
 
   state() {
     return {
-      version: '2.2.1.0',
+      version: '2.2.1.1',
       setupRequired: this.setupRequired,
       whatsNew: this.whatsNew,
       libraries: [

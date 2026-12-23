@@ -7,7 +7,7 @@
  * from the library, and are never parsed as HTML.
  */
 
-const VERSION = '2.2.1.0';
+const VERSION = '2.2.1.1';
 const PAGE = 'KometaThemes';
 const LIBRARY_PAGE_SIZE = 100;
 const SECTIONS = [['library', 'Library'], ['activity', 'Activity'], ['settings', 'Settings']];
