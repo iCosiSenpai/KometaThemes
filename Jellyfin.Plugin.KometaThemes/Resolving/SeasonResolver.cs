@@ -293,7 +293,7 @@ public sealed class SeasonResolver
             return Resolution.Without(MatchState.Inherit, "plays the series themes: its entry has no themes on animethemes.moe yet");
         }
 
-        if (match.Window is { } window && !ThemeCatalog.All(animes!, window).Any())
+        if (match.Window is { } window && ThemeCatalog.All(animes!, window).Count == 0)
         {
             return Resolution.Without(MatchState.Inherit, "plays the series themes: no theme of its entry is listed for its episodes");
         }
