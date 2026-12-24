@@ -6,6 +6,8 @@
 
 **Anime openings and endings on your Jellyfin series, season and movie pages.**
 
+**[Join Senpai's Clubroom on Discord](https://discord.gg/4jWhecrNgd)**: help, news and chat about every iCosiSenpai project.
+
 [![Latest release](https://img.shields.io/github/v/release/iCosiSenpai/KometaThemes?color=00a4dc&labelColor=171a2b)](https://github.com/iCosiSenpai/KometaThemes/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/iCosiSenpai/KometaThemes/ci.yml?branch=main&label=build&labelColor=171a2b)](https://github.com/iCosiSenpai/KometaThemes/actions/workflows/ci.yml)
 ![Jellyfin](https://img.shields.io/badge/Jellyfin-12.x-7c5cff?labelColor=171a2b)
